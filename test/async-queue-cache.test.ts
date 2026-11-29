@@ -679,7 +679,7 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(data.status).toBe("unavailable");
   });
 
-  it("舊版或無 schemaVersion 之 legacy mathCache 立即判定失效並重算，持久化 schemaVersion: 2 與 group statementStats", async () => {
+  it.each([undefined, 2])("舊版 mathCache（schemaVersion: %s）立即重算，持久化 schemaVersion: 3 與 group statementStats", async (schemaVersion) => {
     const sqlStorage = new MockSqlStorage();
     sqlStorage.statements = [
       { sid: 1, text: "s1", status: "approved" },
@@ -708,9 +708,9 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     const conv = new Conversation(ctx, {} as any);
     const now = 1000000;
 
-    // 模擬舊版未含 schemaVersion 且 groups 缺少 statementStats 的 mathCache
+    // 包含結構完整的 version 2 快取：算法更新後亦須重算，不能只檢查欄位。
     const legacyMathCache = {
-      revision: 1,
+      revision: 1, schemaVersion,
       publicResult: {
         conversationId: "conv123456",
         computedAt: now - 1000,
@@ -720,8 +720,8 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
         inclusionThreshold: 1,
         k: 2,
         groups: [
-          { id: 0, label: "0", size: 3, center: [0, 0], representative: [] },
-          { id: 1, label: "1", size: 3, center: [1, 1], representative: [] },
+          { id: 0, label: "0", size: 3, center: [0, 0], representative: [], statementStats: [] },
+          { id: 1, label: "1", size: 3, center: [1, 1], representative: [], statementStats: [] },
         ],
         consensus: { agree: [], disagree: [] },
         statementStats: [],
@@ -743,11 +743,11 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(results?.result.groups[0].statementStats).toBeDefined();
     expect(results?.result.groups[0].statementStats.length).toBeGreaterThan(0);
 
-    // 驗證 SQLite meta 中實際持久化了 schemaVersion: 2 的結構
+    // 驗證 SQLite meta 中實際持久化了 schemaVersion: 3 的結構
     const storedRaw = sqlStorage.exec("SELECT value FROM meta WHERE key = ?", "mathCache").one()?.value;
     expect(storedRaw).toBeDefined();
     const storedCache = JSON.parse(storedRaw!);
-    expect(storedCache.schemaVersion).toBe(2);
+    expect(storedCache.schemaVersion).toBe(3);
     expect(storedCache.publicResult.groups.every((g: any) => Array.isArray(g.statementStats) && g.statementStats.length > 0)).toBe(true);
   });
 

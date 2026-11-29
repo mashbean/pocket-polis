@@ -117,6 +117,7 @@ export const STRINGS = {
     "The statements that most distinguish each group from the others (statistically tested).",
   ],
   "r.groupsEmpty": ["夠多人投夠多票之後（4 人以上），會自動分出意見群。", "Groups appear automatically once 4+ people have voted enough."],
+  "r.singleGroup": ["尚未形成可區分的意見群，所有達標者以一個大群呈現；這不代表每則意見都一致同意。", "No distinguishable opinion groups have formed. All eligible participants are shown as one group; this does not imply unanimous agreement on every statement."],
   "r.groupLabel": ["群 {label} · {size} 人", "Group {label} · {size} people"],
   "r.groupChip": ["{label} 群 · {size}", "Group {label} · {size}"],
   "r.you": ["你", "You"],

@@ -58,7 +58,39 @@ export function computeMath(input: PipelineInput): PipelineOutput {
 
   const comps = powerPCA(matrix.centered, statementIds.length, rng);
   const projected = projectParticipants(matrix, comps);
-  const grouping = chooseGroups(projected, rng, input.previousK ?? null);
+  let grouping = chooseGroups(projected, rng, input.previousK ?? null);
+
+  // 投影可能放大微小差異；參照 civic-talk 的變異解釋門檻，在完整投票空間
+  // 檢查分群，而非把投影上看似分離的點直接當成不同陣營。
+  if (grouping.k > 1) {
+    const sums = Array.from({ length: grouping.k }, () => new Float64Array(statementIds.length));
+    const sizes = new Array<number>(grouping.k).fill(0);
+    matrix.centered.forEach((row, i) => {
+      const group = grouping.assignments[i]!;
+      sizes[group]!++;
+      row.forEach((value, j) => { sums[group]![j]! += value; });
+    });
+    let total = 0;
+    let within = 0;
+    matrix.centered.forEach((row, i) => {
+      const group = grouping.assignments[i]!;
+      row.forEach((value, j) => {
+        total += value * value;
+        within += (value - sums[group]![j]! / sizes[group]!) ** 2;
+      });
+    });
+    if (total <= 1e-10 || within > total / 3) {
+      grouping = {
+        k: 1,
+        assignments: projected.map(() => 0),
+        centers: [{
+          x: projected.reduce((sum, p) => sum + p.x, 0) / projected.length,
+          y: projected.reduce((sum, p) => sum + p.y, 0) / projected.length,
+        }],
+        silhouette: null,
+      };
+    }
+  }
 
   // 依群大小重新編號（最大的是 A），視覺與敘事穩定
   const sizes = new Array<number>(grouping.k).fill(0);
