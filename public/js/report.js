@@ -172,7 +172,7 @@ function renderMap(result, you) {
   const screenPoints = result.points.map((p) => ({ x: sx(p.x), y: sy(p.y), group: p.group }));
 
   // 群體色雲：低彩度、無框線，不搶過參與者本身。
-  if (result.k >= 2) {
+  if (result.k >= 1) {
     for (const group of result.groups) {
       const members = screenPoints.filter((p) => p.group === group.id);
       if (members.length < 3) continue;
@@ -203,7 +203,7 @@ function renderMap(result, you) {
   });
 
   // 群標籤回到原版的文字章，不用實心大圓遮住資料點。
-  if (result.k >= 2) {
+  if (result.k >= 1) {
     for (const group of result.groups) {
       const members = screenPoints.filter((p) => p.group === group.id);
       if (members.length === 0) continue;
@@ -291,7 +291,6 @@ function renderMap(result, you) {
   container.append(svg);
 
   for (const g of result.groups) {
-    if (result.k < 2) continue;
     const dot = el("span", { class: "dot" });
     dot.style.backgroundColor = groupColor(g.id);
     legend.append(el("span", {}, [dot, t("r.groupLabel", { label: g.label, size: g.size })]));
@@ -884,7 +883,7 @@ function renderGroups(result) {
   const container = document.getElementById("groups-container");
   container.replaceChildren();
   if (result.k < 2) {
-    container.append(el("p", { class: "muted card", text: t("r.groupsEmpty") }));
+    container.append(el("p", { class: "muted card", text: t(result.k === 1 ? "r.singleGroup" : "r.groupsEmpty") }));
     return;
   }
   for (const g of result.groups) {
