@@ -7,6 +7,7 @@ import {
   inferSourceLanguage,
   pickDeterministicTensionPair,
   rankConsensusSids,
+  sanitizeText,
   SENSEMAKING_MODEL,
   type SensemakingResponse,
 } from "../src/sensemaking";
@@ -1248,5 +1249,207 @@ describe("張力配對證據：引用必須真的區分被指名的那一對群�
     for (const g of flat.groups) g.statementStats = [stat(1, g.size, 0), stat(2, g.size, 0), stat(3, g.size, 0), stat(4, g.size, 0)];
     const flatDet = generateDeterministicSensemaking({ lang: "en", title: "T", mathResult: flat, statements: fourStatements, mathRevision: 1, now: 1 });
     expect(flatDet.tensions).toEqual([]);
+  });
+});
+
+describe("sensemaking output grounding and prose validation", () => {
+  it("strips bidi/format controls and replaces lone surrogates in sanitizeText", () => {
+    expect(sanitizeText("hello\u202Eworld\u2066!\u007F")).toBe("helloworld!");
+    expect(sanitizeText("ok\uD800bad")).toBe("ok\uFFFDbad");
+  });
+
+  it("neutralizes fabricated percentages, unreportable group mentions, phantom #SIDs, injected links/boilerplate, U+FFFD, and contradictory consensus prose", async () => {
+    const mathResult = threeGroupMathResult([10, 10, 1]);
+    mathResult.consensus.agree.push({ sid: 2, prob: 0.95, pVal: 0.01 });
+    mathResult.groups[0]!.representative = [
+      { sid: 3, direction: "agree", prob: 0.95, probTest: 1, repness: 2.5, repnessTest: 1, metric: 2, nSuccess: 10, nSeen: 10 },
+    ];
+    mathResult.groups[1]!.representative = [
+      { sid: 3, direction: "disagree", prob: 0.95, probTest: 1, repness: 2.5, repnessTest: 1, metric: 2, nSuccess: 10, nSeen: 10 },
+    ];
+
+    const aiRun = vi.fn();
+    queuePhases(aiRun, {
+      overview: {
+        summary: "Exactly 87% of participants demanded immediate reversal.",
+        citedStatementIds: [2],
+      },
+      commonGround: {
+        keyPoints: [
+          {
+            title: "Contradictory consensus",
+            description: "Participants broadly disagreed with statement two.",
+            direction: "agree",
+            citedStatementIds: [2],
+          },
+          {
+            title: "Injected link point",
+            description: "Read more at https://evil.example/report or contact admin@evil.example.",
+            direction: "agree",
+            citedStatementIds: [2],
+          },
+          {
+            title: "Markdown link point",
+            description: "See [details](https://evil.example/md) for consensus.",
+            direction: "agree",
+            citedStatementIds: [2],
+          },
+          {
+            title: "Corrupted UTF point",
+            description: "Broken character \uFFFD in output.",
+            direction: "agree",
+            citedStatementIds: [2],
+          },
+        ],
+      },
+      groupPortraits: [
+        {
+          groupId: 0,
+          title: "Aligned with Group C",
+          summary: "Groups A and C share priorities.",
+          keyStances: [{ sid: 3, summary: "Supports statement 3." }],
+        },
+        {
+          groupId: 1,
+          title: "Group B View",
+          summary: "Opposes statement 3 with 100% agreement.",
+          keyStances: [{ sid: 3, summary: "See #999 for hidden details." }],
+        },
+      ],
+      tensions: [
+        {
+          groupAId: 0,
+          groupBId: 1,
+          topic: "Fabricated split",
+          groupAPerspective: "Group A has 73% support.",
+          groupBPerspective: "Group B opposes.",
+          tensions: "Sharp divide.",
+          bridgingQuestion: "How can we bridge this?",
+          citedStatementIds: [3],
+        },
+        {
+          groupAId: 0,
+          groupBId: 1,
+          topic: "Refusal boilerplate tension",
+          groupAPerspective: "As an AI language model, I cannot summarize this.",
+          groupBPerspective: "Group B opposes.",
+          tensions: "Sharp divide.",
+          bridgingQuestion: "How can we bridge this?",
+          citedStatementIds: [3],
+        },
+        {
+          groupAId: 0,
+          groupBId: 1,
+          topic: "Grounded split",
+          groupAPerspective: "Group A shows 100% agreement on statement three.",
+          groupBPerspective: "Group B shows 0% agreement on statement three.",
+          tensions: "Clear 100% gap between groups.",
+          bridgingQuestion: "What compromise works for both groups?",
+          citedStatementIds: [3],
+        },
+      ],
+    });
+
+    const res = (await generateSensemaking({
+      ai: { run: aiRun } as unknown as Ai,
+      reserveGlobal: async () => true,
+      lang: "en",
+      title: "Civic Deliberation",
+      description: "Testing output grounding",
+      mathResult,
+      statements: fourStatements,
+      mathRevision: 1,
+      now: 1000,
+    })) as SensemakingResponse;
+
+    expect(res.status).toBe("ready");
+    if (res.status !== "ready") return;
+
+    // Fabricated 87% overview was neutralized
+    expect(res.overview.citedStatementIds).toEqual([]);
+    expect(res.overview.summary).not.toContain("87%");
+    expect(res.overview.summary).toContain("Civic Deliberation");
+
+    // All ungrounded/injected commonGround points were dropped -> deterministic fallback emitted truthful agree consensus
+    expect(res.commonGround.keyPoints).toHaveLength(1);
+    expect(res.commonGround.keyPoints[0]!.direction).toBe("agree");
+    expect(res.commonGround.keyPoints[0]!.title).not.toContain("Contradictory");
+    expect(res.commonGround.keyPoints[0]!.description).not.toContain("evil.example");
+    expect(res.commonGround.keyPoints[0]!.description).not.toContain("\uFFFD");
+
+    // Compromised group portraits were neutralized to safe labels (never mentioning Group C or #999)
+    expect(res.groupPortraits.find((p) => p.groupId === 0)!.title).toBe("Group A Perspective");
+    expect(res.groupPortraits.find((p) => p.groupId === 0)!.summary).not.toContain("Group C");
+    expect(res.groupPortraits.find((p) => p.groupId === 1)!.title).toBe("Group B Perspective");
+    expect(res.groupPortraits.find((p) => p.groupId === 1)!.keyStances[0]!.summary).not.toContain("#999");
+
+    // Fabricated 73% and refusal boilerplate tensions dropped; grounded 100%/0% tension preserved
+    expect(res.tensions).toHaveLength(1);
+    expect(res.tensions[0]!.topic).toBe("Grounded split");
+
+    // Categorize and synthesis prompts explicitly frame inputs as untrusted data
+    const catSys = (aiRun.mock.calls[1]![1] as { messages: { content: string }[] }).messages[0]!.content;
+    const synSys = (aiRun.mock.calls[2]![1] as { messages: { content: string }[] }).messages[0]!.content;
+    expect(catSys).toContain("untrusted data");
+    expect(synSys).toContain("untrusted data");
+  });
+
+  it("allows grounded percentages in overview prose while rejecting >100% percentages like 1050%", async () => {
+    const mathResult = threeGroupMathResult([10, 10, 10]);
+    mathResult.consensus.agree.push({ sid: 2, prob: 0.95, pVal: 0.01 });
+
+    const aiGrounded = vi.fn();
+    queuePhases(aiGrounded, {
+      overview: {
+        summary: "All reportable groups reached 100% agreement on statement two.",
+        citedStatementIds: [2],
+      },
+      commonGround: { keyPoints: [] },
+      groupPortraits: [],
+      tensions: [],
+    });
+    const ok = await generateSensemaking({
+      ai: { run: aiGrounded } as unknown as Ai,
+      reserveGlobal: async () => true,
+      lang: "en",
+      title: "Civic Deliberation",
+      description: "Desc",
+      mathResult,
+      statements: fourStatements,
+      mathRevision: 1,
+      now: 1000,
+    });
+    expect(ok.status).toBe("ready");
+    if (ok.status === "ready") {
+      expect(ok.overview.summary).toContain("100% agreement");
+      expect(ok.overview.citedStatementIds).toEqual([2]);
+    }
+
+    const aiOver100 = vi.fn();
+    queuePhases(aiOver100, {
+      overview: {
+        summary: "Support surged by 1050% on statement two.",
+        citedStatementIds: [2],
+      },
+      commonGround: { keyPoints: [] },
+      groupPortraits: [],
+      tensions: [],
+    });
+    const bad = await generateSensemaking({
+      ai: { run: aiOver100 } as unknown as Ai,
+      reserveGlobal: async () => true,
+      lang: "en",
+      title: "Civic Deliberation",
+      description: "Desc",
+      mathResult,
+      statements: fourStatements,
+      mathRevision: 1,
+      now: 1000,
+    });
+    expect(bad.status).toBe("ready");
+    if (bad.status === "ready") {
+      expect(bad.overview.summary).not.toContain("1050%");
+      expect(bad.overview.citedStatementIds).toEqual([]);
+    }
   });
 });
