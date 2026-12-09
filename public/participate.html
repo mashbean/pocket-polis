@@ -49,6 +49,19 @@
     </div>
   </section>
 
+  <section id="live-map-section" class="live-map-section hidden" aria-labelledby="live-map-title">
+    <div class="section-header live-map-header">
+      <h2 id="live-map-title" data-i18n="m.liveTitle">即時意見地圖</h2>
+      <a id="live-map-report-link" class="pill-toggle" href="#"><span data-i18n="m.fullReport">完整報告</span> <span class="rtl-flip" aria-hidden="true">→</span></a>
+    </div>
+    <p class="muted live-map-hint" data-i18n="m.interactHint">點選群組查看該群摘要；點選群外空白處查看罕見共識（Uncommon ground）。</p>
+    <div id="live-map-container"></div>
+    <p class="muted map-footnote hidden" id="live-map-downsampled-note"></p>
+    <div class="legend interactive-legend" id="live-map-legend" role="group"></div>
+    <p class="live-you-status hidden" id="live-you-status" aria-live="polite"></p>
+    <div id="live-map-inspector" aria-live="polite"></div>
+  </section>
+
   <section id="submit-section" class="hidden">
     <h2 data-i18n="p.submitTitle">提出你自己的意見</h2>
     <p class="muted" data-i18n="p.submitHint">寫一句大家可以「同意」或「不同意」的完整想法（280 字內）。一次一個想法，避免問句。</p>

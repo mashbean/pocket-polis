@@ -1122,11 +1122,17 @@ async function synthesizeDeliberation(
   const shownGroupRepSids = new Set<number>();
   const groupPortraitsPrompt = reportable
     .map((g) => {
+      const allowedSids: number[] = [];
+      const seenAllowed = new Set<number>();
       const repAgrees = g.representative
         .filter((r) => r.direction === "agree")
         .slice(0, 4)
         .map((r) => {
           shownGroupRepSids.add(r.sid);
+          if (!seenAllowed.has(r.sid)) {
+            seenAllowed.add(r.sid);
+            allowedSids.push(r.sid);
+          }
           const t = statementMap.get(r.sid) || "";
           return `[#${r.sid}] agree "${sanitizeUntrusted(t)}" (${Math.round(r.prob * 100)}% in-group)`;
         });
@@ -1135,10 +1141,14 @@ async function synthesizeDeliberation(
         .slice(0, 4)
         .map((r) => {
           shownGroupRepSids.add(r.sid);
+          if (!seenAllowed.has(r.sid)) {
+            seenAllowed.add(r.sid);
+            allowedSids.push(r.sid);
+          }
           const t = statementMap.get(r.sid) || "";
           return `[#${r.sid}] disagree "${sanitizeUntrusted(t)}" (${Math.round(r.prob * 100)}% in-group)`;
         });
-      return `Group ${g.label} (ID ${g.id}, ${g.size} participants):\n Distinctive Agrees: ${repAgrees.join(", ") || "none"}\n Distinctive Disagrees: ${repDisagrees.join(", ") || "none"}`;
+      return `Group ${g.label} (ID ${g.id}, ${g.size} participants):\n ALLOWED keyStances SIDs: [${allowedSids.join(", ") || "none"}]\n Distinctive Agrees: ${repAgrees.join(", ") || "none"}\n Distinctive Disagrees: ${repDisagrees.join(", ") || "none"}`;
     })
     .join("\n\n");
 
@@ -1156,7 +1166,7 @@ CRITICAL GROUNDING AND CITATION RULES:
 1. "overview.citedStatementIds" must be a non-empty array (1-5 citations) of valid statement IDs from the deliberation.
 2. For "commonGround.keyPoints", EVERY cited ID MUST be from the ELIGIBLE_CONSENSUS_STATEMENTS list. Set "direction" to "agree" or "disagree". Max 5 points, max 4 citations per point. If any citation is ineligible, the item will be discarded.
 3. For "tensions", name the EXACT two comparing groups via "groupAId" and "groupBId" (must be valid distinct numeric IDs from the groups list). EVERY cited ID MUST be from the ELIGIBLE_TENSION_STATEMENTS list. Max 6 tensions, max 4 citations per tension.
-4. For "groupPortraits", provide up to 4 "keyStances" citing only representative statements of that group.
+4. For EVERY reportable group portrait in "groupPortraits", emit 1 to 4 "keyStances" items where EVERY "sid" MUST be chosen ONLY from that group's "ALLOWED keyStances SIDs" list (never cite another group's SIDs and never repeat the same sid within keyStances). Any invalid or missing stance causes that entire group's title and summary to be discarded and replaced by a generic fallback. If a group's ALLOWED keyStances SIDs list is [none], emit [].
 5. Do NOT invent numbers, percentages, or non-existent statement IDs.
 6. Keep internal reasoning concise (under 200 tokens). Emit the output JSON immediately.
 7. Return ONLY pure JSON matching the schema below.

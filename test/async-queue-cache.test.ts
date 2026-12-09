@@ -743,11 +743,12 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(results?.result.groups[0].statementStats).toBeDefined();
     expect(results?.result.groups[0].statementStats.length).toBeGreaterThan(0);
 
-    // 驗證 SQLite meta 中實際持久化了 schemaVersion: 2 的結構
+    // 驗證 SQLite meta 中實際持久化了 schemaVersion: 3 的結構（含 statementStats 與 pcaModel）
     const storedRaw = sqlStorage.exec("SELECT value FROM meta WHERE key = ?", "mathCache").one()?.value;
     expect(storedRaw).toBeDefined();
     const storedCache = JSON.parse(storedRaw!);
-    expect(storedCache.schemaVersion).toBe(2);
+    expect(storedCache.schemaVersion).toBe(3);
+    expect(storedCache.publicResult.pcaModel).toBeDefined();
     expect(storedCache.publicResult.groups.every((g: any) => Array.isArray(g.statementStats) && g.statementStats.length > 0)).toBe(true);
   });
 

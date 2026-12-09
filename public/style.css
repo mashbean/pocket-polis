@@ -496,6 +496,43 @@ label {
   font-size: 0.82rem;
 }
 
+.pill-toggle {
+  font: inherit;
+  font-size: 0.76rem;
+  padding: 0.16rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.pill-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.map-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 860 / 520;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.map-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
 .map-svg {
   width: 100%;
   height: auto;
@@ -505,8 +542,130 @@ label {
   box-shadow: var(--shadow);
 }
 
+.map-svg.map-svg-overlay {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  display: block;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.map-footnote {
+  font-size: 0.84rem;
+  margin-top: 0.45rem;
+}
+
 .map-svg circle.dot {
+  pointer-events: none;
   animation: dot-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+.map-backdrop {
+  cursor: default;
+}
+
+.map-cluster {
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+  outline: none;
+}
+
+.map-cluster .cluster-hull {
+  fill-opacity: 0.13;
+  stroke-opacity: 0;
+  stroke-width: 1.5;
+  pointer-events: all;
+  transition: fill-opacity 0.2s ease, stroke-width 0.2s ease, stroke-opacity 0.2s ease;
+}
+
+.map-cluster:hover .cluster-hull,
+.map-cluster:focus-visible .cluster-hull {
+  fill-opacity: 0.22;
+  stroke-opacity: 0.65;
+  stroke-width: 1.8;
+}
+
+.map-cluster.is-selected .cluster-hull {
+  fill-opacity: 0.28;
+  stroke-opacity: 0.9;
+  stroke-width: 2.2;
+}
+
+.map-svg.has-selection .map-cluster:not(.is-selected) {
+  opacity: 0.3;
+}
+
+.map-cluster-badge {
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.map-cluster-badge .cluster-chip-bg {
+  fill-opacity: 0.14;
+  stroke-opacity: 0.32;
+  stroke-width: 1;
+  transition: fill-opacity 0.2s ease, stroke-opacity 0.2s ease, stroke-width 0.2s ease;
+}
+
+.map-cluster-badge:hover .cluster-chip-bg,
+.map-cluster-badge.is-selected .cluster-chip-bg {
+  fill-opacity: 0.22;
+  stroke-opacity: 0.9;
+  stroke-width: 1.8;
+}
+
+.map-svg.has-selection .map-cluster-badge:not(.is-selected) {
+  opacity: 0.42;
+}
+
+.you-marker {
+  pointer-events: none;
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.you-dot {
+  fill: var(--text);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.you-pulse {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.6;
+  stroke-dasharray: 2.5 2.5;
+  opacity: 0.7;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: you-ring 2.2s ease-out infinite;
+}
+
+@keyframes you-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+  70% {
+    transform: scale(1.22);
+    opacity: 0.22;
+  }
+  100% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+}
+
+.you-label-bg {
+  fill: var(--text);
+  opacity: 0.92;
+}
+
+.you-label-text {
+  fill: var(--surface);
+  font-size: 11px;
+  font-weight: 700;
 }
 
 @keyframes dot-pop {
@@ -538,6 +697,155 @@ label {
   height: 0.7em;
   border-radius: 50%;
   margin-right: 0.35em;
+}
+
+.interactive-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.7rem 0 0.5rem;
+}
+
+.legend-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 0.28rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+
+.legend-pill:hover,
+.legend-pill:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.legend-pill.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+  font-weight: 600;
+}
+
+.legend-pill.uncommon-pill .pill-spark {
+  color: var(--agree);
+  font-weight: 700;
+}
+
+.you-pill-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.04rem 0.42rem;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--surface);
+}
+
+.live-map-section {
+  margin-top: 2rem;
+}
+
+.live-map-header h2 {
+  margin: 0;
+}
+
+.live-map-hint {
+  margin: 0.25rem 0 0.7rem;
+  font-size: 0.86rem;
+}
+
+.live-you-status {
+  font-size: 0.86rem;
+  color: var(--text);
+  margin: 0.35rem 0 0.6rem;
+  font-weight: 500;
+}
+
+.map-inspector-card {
+  margin: 0.7rem 0 1rem;
+  padding: 1.05rem 1.2rem;
+}
+
+.map-inspector-card.mode-uncommon {
+  border-inline-start: 4px solid var(--agree);
+}
+
+.map-inspector-card.mode-group {
+  border-inline-start-width: 4px;
+  border-inline-start-style: solid;
+}
+
+.map-inspector-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.8rem;
+  margin-bottom: 0.65rem;
+}
+
+.map-inspector-header h3 {
+  margin: 0;
+  font-size: 1.02rem;
+}
+
+.map-inspector-sub {
+  margin: 0.2rem 0 0;
+  font-size: 0.84rem;
+}
+
+.map-inspector-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.your-group-badge {
+  color: var(--surface);
+  background: var(--text);
+  border-color: var(--text);
+}
+
+.inspector-portrait-title {
+  font-size: 0.98rem;
+  margin: 0 0 0.35rem;
+}
+
+.inspector-points-list {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: 0.6rem;
+}
+
+.inspector-point-item {
+  border-top: 1px solid var(--border);
+  padding-top: 0.6rem;
+}
+
+.inspector-point-item:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.inspector-stmt-line {
+  font-size: 0.95rem;
+  margin-bottom: 0.25rem;
+}
+
+.statement-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.25rem;
 }
 
 .statement-row {
@@ -1535,6 +1843,8 @@ footer .credit {
   .sid-chip,
   .theme-filter-btn,
   .theme-filter-chip,
+  .pill-toggle,
+  .legend-pill,
   .button,
   .site-nav .lang,
   .lang-switch a {
@@ -1594,8 +1904,12 @@ footer .credit {
 @media (prefers-reduced-motion: reduce) {
   .map-svg circle.dot,
   .highlight-target,
-  .badge.pulse {
+  .badge.pulse,
+  .you-pulse {
     animation: none !important;
+  }
+  .you-marker {
+    transition: none !important;
   }
   * {
     transition-duration: 0.001ms !important;

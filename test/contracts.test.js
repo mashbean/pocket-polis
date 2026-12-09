@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { accessibleTextColor, el, statementRowAttrs } from "../public/js/common.js";
+import { projectLocalParticipant } from "../public/js/opinion-map.js";
 import { resolveQueueName } from "../scripts/ensure-queue.mjs";
 import { STRINGS } from "../public/js/i18n.js";
 
@@ -457,8 +458,10 @@ describe("結果頁無障礙、樣式與 CSP 合約", () => {
 
   it("意見地圖沿用寬版柔和色雲，群體卡片在地圖下方自適應排列", () => {
     const css = read("public/style.css");
-    const js = read("public/js/report.js");
+    const reportJs = read("public/js/report.js");
+    const js = read("public/js/opinion-map.js");
 
+    expect(reportJs).toContain("./opinion-map.js");
     expect(js).toContain("const W = 860;");
     expect(js).toContain("const H = 520;");
     expect(js).toContain('id: "hull-blur"');
@@ -474,11 +477,12 @@ describe("結果頁無障礙、樣式與 CSP 合約", () => {
     const block = css.slice(rmIdx);
     expect(block).toMatch(/\.highlight-target[^{]*\{[^}]*animation:\s*none\s*!important/);
     expect(block).toMatch(/\.badge\.pulse[^{]*\{[^}]*animation:\s*none\s*!important/);
+    expect(block).toMatch(/\.you-pulse[^{]*\{[^}]*animation:\s*none\s*!important/);
     // 媒體區塊之後不得再有任何 animation: 宣告（否則後者覆蓋）
     const after = css.slice(rmIdx).replace(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\n\}/, "");
     expect(after).not.toMatch(/animation:\s*(?!none)/);
     // 所有帶 animation 的規則都在覆寫區塊之前
-    for (const sel of [".highlight-target", ".badge.pulse", ".map-svg circle.dot"]) {
+    for (const sel of [".highlight-target", ".badge.pulse", ".map-svg circle.dot", ".you-pulse"]) {
       const declIdx = css.search(new RegExp(sel.replace(/[.]/g, "\\.") + "\\s*\\{[^}]*animation:\\s*[a-z-]+\\s"));
       expect(declIdx).toBeGreaterThan(-1);
       expect(declIdx).toBeLessThan(rmIdx);
@@ -581,5 +585,58 @@ describe("agent 引導檔案", () => {
     expect(agent).toContain("/api/conversations");
     const skill = read("skills/pocket-polis/SKILL.md");
     expect(skill).toMatch(/^---\nname: pocket-polis/);
+  });
+});
+
+describe("即時互動意見地圖與本地投影（#live-map-section / opinion-map.js）", () => {
+  it("projectLocalParticipant 從第 1 票即開始即時投影並隨投票移動分群，0 票回傳 null", () => {
+    const model = {
+      sids: [1, 2, 3, 4],
+      colMeans: [0, 0, 0, 0],
+      comp1: [1, 1, -1, -1],
+      comp2: [0.5, -0.5, 0.5, -0.5],
+      groupCenters: [
+        [2, 0],
+        [-2, 0],
+      ],
+    };
+    expect(projectLocalParticipant({}, model, 1, 4)).toBeNull();
+    expect(projectLocalParticipant(null, model, 1, 4)).toBeNull();
+
+    const p1 = projectLocalParticipant({ "1": 1 }, model, 1, 4);
+    expect(p1).not.toBeNull();
+    expect(p1.tentative).toBe(true);
+    expect(p1.nVoted).toBe(1);
+    expect(p1.group).toBe(0);
+    expect(p1.x).toBeCloseTo(2, 5);
+
+    const p2 = projectLocalParticipant({ "1": -1, "2": -1, "3": 1, "4": 1 }, model, 1, 4);
+    expect(p2).not.toBeNull();
+    expect(p2.tentative).toBe(false);
+    expect(p2.nVoted).toBe(4);
+    expect(p2.group).toBe(1);
+    expect(p2.x).toBeLessThan(0);
+    expect(p2.x).not.toBe(p1.x);
+  });
+
+  it("參與頁與結果頁皆掛載互動地圖控制器、Uncommon ground（罕見共識）檢視器與 CSP 合約", () => {
+    const participateHtml = read("public/participate.html");
+    const participateJs = read("public/js/participate.js");
+    const reportHtml = read("public/report.html");
+    const reportJs = read("public/js/report.js");
+    const opinionMapJs = read("public/js/opinion-map.js");
+
+    expect(participateHtml).toContain('id="live-map-section"');
+    expect(participateHtml).toContain('id="live-map-inspector"');
+    expect(reportHtml).toContain('id="map-inspector"');
+
+    expect(participateJs).toContain("createOpinionMapController");
+    expect(participateJs).toContain("liveMap.updateYou(localVotes)");
+    expect(participateJs).not.toContain("/results?pid=");
+    expect(reportJs).toContain("createOpinionMapController");
+
+    expect(STRINGS["m.uncommonGround"][0]).toContain("罕見共識");
+    expect(/el\(\s*["'][a-z0-9]+["']\s*,\s*\{[^}]*\bstyle\s*:/i.test(opinionMapJs)).toBe(false);
+    expect(opinionMapJs).not.toMatch(/Math\.(min|max)\(\.\.\./);
   });
 });

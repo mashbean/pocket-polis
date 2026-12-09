@@ -160,6 +160,33 @@ export const STRINGS = {
     "Same format as the comments.csv from a pol.is report, ready for AI sensemaking tools; authors are anonymized as sequence numbers.",
   ],
   "r.exportSensemaker": ["試試 vTaiwan Sensemaker →", "Try vTaiwan Sensemaker →"],
+
+  // 互動意見地圖與即時群組檢視
+  "m.liveTitle": ["即時意見地圖", "Live opinion map"],
+  "m.fullReport": ["完整報告", "Full report"],
+  "m.interactHint": [
+    "點選群組查看該群摘要；點選群外空白處查看罕見共識（Uncommon ground）。",
+    "Click any cluster to see its group summary; click outside to see uncommon ground.",
+  ],
+  "m.uncommonGround": ["Uncommon ground · 罕見共識", "Uncommon ground"],
+  "m.uncommonHint": [
+    "不同立場群組之間依然共同認同的原則與意見。",
+    "Principles and statements shared across otherwise divided groups.",
+  ],
+  "m.backToUncommon": ["回到罕見共識", "Show uncommon ground"],
+  "m.yourGroup": ["你的群組", "Your group"],
+  "m.voteToAppear": [
+    "投下第一票後，地圖會即時顯示「你」所在的位置。",
+    "Cast a vote to see where you land on the map.",
+  ],
+  "m.youTentative": [
+    "已依你目前的 {voted} 票暫時定位在第 {label} 群（繼續投票會即時移動）。",
+    "Early placement in Group {label} after {voted} vote(s) — keeps updating live as you vote.",
+  ],
+  "m.youCluster": [
+    "你的位置在第 {label} 群（已投 {voted} 票）。",
+    "You are placed in Group {label} ({voted} votes).",
+  ],
   // 管理頁
   "a.title": ["管理頁", "Host controls"],
   "a.manage": ["管理：{title}", "Hosting: {title}"],

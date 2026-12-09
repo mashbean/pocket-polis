@@ -61,6 +61,14 @@ export interface OpinionPoint {
   group: number;
 }
 
+export interface PcaModel {
+  sids: number[];
+  colMeans: number[];
+  comp1: number[];
+  comp2: number[];
+  groupCenters: [number, number][];
+}
+
 export interface BridgingStatement {
   sid: number;
   /** 扣掉立場軸之後的同意程度；越高越像跨立場都能接受的橋 */
@@ -95,6 +103,8 @@ export interface MathResult {
   statementStats: StatementStat[];
   /** 橋接排序（Community Notes／Agora 式），只有陳述層級的彙整；納入分群者不足 4 人時為 null */
   bridging?: BridgingResult | null;
+  /** Public linear PCA projection + group centers for 1st-vote live participant placement */
+  pcaModel?: PcaModel;
 }
 
 export interface PipelineOutput {

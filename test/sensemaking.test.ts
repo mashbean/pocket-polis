@@ -1115,8 +1115,12 @@ describe("可報告群：低於 MIN_GROUP_STATS_SIZE 的群不進提示、不被
     if (res.status !== "ready") return;
 
     const synthesisPayload = aiRun.mock.calls[2]![1] as { messages: { content: string }[] };
+    const systemPrompt = synthesisPayload.messages[0]!.content;
     const userPrompt = synthesisPayload.messages[1]!.content;
+    expect(systemPrompt).toContain("ALLOWED keyStances SIDs");
+    expect(systemPrompt).toContain("entire group's title and summary to be discarded");
     expect(userPrompt).toContain("Group A (ID 0");
+    expect(userPrompt).toContain("ALLOWED keyStances SIDs:");
     expect(userPrompt).toContain("Group B (ID 1");
     expect(userPrompt).not.toContain("Group C");
     expect(userPrompt).not.toContain("(ID 2");

@@ -1,5 +1,6 @@
 import { api, conversationIdFromPath, el, groupColor, show, statementRowAttrs } from "./common.js";
 import { applyI18n, lang, mountLangSwitch, t } from "./i18n.js";
+import { createOpinionMapController, projectLocalParticipant } from "./opinion-map.js";
 
 applyI18n();
 mountLangSwitch(document.getElementById("lang-switch"));
@@ -10,13 +11,36 @@ if (lang === "en") {
 }
 
 const convId = conversationIdFromPath();
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 let statementIndex = new Map();
 let currentMathResult = null;
 let currentSynthesis = null;
 let activeThemeFilter = null;
 let infoLoaded = false;
+
+function readLocalVotes() {
+  if (!convId) return {};
+  try {
+    const raw = localStorage.getItem(`polis-serverless:votes:${convId}`);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const reportMap = createOpinionMapController({
+  mapContainer: document.getElementById("map-container"),
+  legendContainer: document.getElementById("legend"),
+  inspectorContainer: document.getElementById("map-inspector"),
+  statusNode: document.getElementById("you-note"),
+  getStatementsMap: () => statementIndex,
+  onCitationClick: (sid) => focusStatement(sid),
+});
+
+window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+  reportMap.rerenderTheme();
+});
 
 function fail(message) {
   const box = document.getElementById("load-error");
@@ -32,12 +56,6 @@ function pidForReadOnly() {
   } catch {
     return null;
   }
-}
-
-function svgEl(tag, attrs) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
-  return node;
 }
 
 function renderStats(result) {
@@ -59,249 +77,33 @@ function renderStats(result) {
   }
 }
 
-/** Andrew monotone chain 凸包 */
-function convexHull(points) {
-  if (points.length <= 2) return points.slice();
-  const sorted = points.slice().sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
-  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const lower = [];
-  for (const p of sorted) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-      lower.pop();
-    }
-    lower.push(p);
-  }
-  const upper = [];
-  for (let i = sorted.length - 1; i >= 0; i--) {
-    const p = sorted[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-      upper.pop();
-    }
-    upper.push(p);
-  }
-  lower.pop();
-  upper.pop();
-  return lower.concat(upper);
-}
-
-/** 凸包外擴 + 中點平滑，畫成柔軟的群體輪廓 */
-function hullPath(points, padding) {
-  if (points.length < 3) return null;
-  const hull = convexHull(points);
-  if (hull.length < 3) return null;
-
-  const cx = hull.reduce((s, p) => s + p.x, 0) / hull.length;
-  const cy = hull.reduce((s, p) => s + p.y, 0) / hull.length;
-
-  const expanded = hull.map((p) => {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
-    const d = Math.hypot(dx, dy) || 1;
-    return { x: p.x + (dx / d) * padding, y: p.y + (dy / d) * padding };
-  });
-
-  const n = expanded.length;
-  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-  let d = "";
-  for (let i = 0; i < n; i++) {
-    const cur = expanded[i];
-    const next = expanded[(i + 1) % n];
-    const m = mid(cur, next);
-    if (i === 0) {
-      const prev = expanded[n - 1];
-      const m0 = mid(prev, cur);
-      d += `M ${m0.x.toFixed(1)} ${m0.y.toFixed(1)} `;
-    }
-    d += `Q ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}, ${m.x.toFixed(1)} ${m.y.toFixed(1)} `;
-  }
-  d += "Z";
-  return d;
-}
-
 function renderMap(result, you) {
-  const container = document.getElementById("map-container");
-  container.replaceChildren();
-  const legend = document.getElementById("legend");
-  legend.replaceChildren();
-
-  if (result.points.length === 0) {
-    container.append(el("p", { class: "muted card", text: t("r.mapEmpty") }));
-    show(document.getElementById("you-note"), false);
-    return;
-  }
-
-  const W = 860;
-  const H = 520;
-  const pad = 56;
-  const plottedPoints = you ? [...result.points, you] : result.points;
-  const xs = plottedPoints.map((p) => p.x);
-  const ys = plottedPoints.map((p) => p.y);
-
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
-
-  const spanX = maxX - minX;
-  const spanY = maxY - minY;
-  const sx = (x) => (spanX > 0 ? pad + ((x - minX) / spanX) * (W - 2 * pad) : W / 2);
-  const sy = (y) => (spanY > 0 ? H - pad - ((y - minY) / spanY) * (H - 2 * pad) : H / 2);
-
-  const svg = svgEl("svg", {
-    viewBox: `0 0 ${W} ${H}`,
-    class: "map-svg",
-    role: "img",
-    "aria-label": t("r.mapTitle"),
-  });
-
-  const title = svgEl("title", {});
-  title.textContent = t("r.mapTitle");
-  svg.append(title);
-
-  // 恢復原版柔和色雲，讓分群是背景脈絡而不是硬框住的人群。
-  const defs = svgEl("defs", {});
-  const blur = svgEl("filter", { id: "hull-blur", x: "-30%", y: "-30%", width: "160%", height: "160%" });
-  blur.append(svgEl("feGaussianBlur", { stdDeviation: 12 }));
-  defs.append(blur);
-  svg.append(defs);
-
-  const axisColor = "color-mix(in srgb, currentColor 8%, transparent)";
-  svg.append(svgEl("line", { x1: W / 2, y1: 16, x2: W / 2, y2: H - 16, stroke: axisColor, "stroke-width": 1 }));
-  svg.append(svgEl("line", { x1: 16, y1: H / 2, x2: W - 16, y2: H / 2, stroke: axisColor, "stroke-width": 1 }));
-
-  const screenPoints = result.points.map((p) => ({ x: sx(p.x), y: sy(p.y), group: p.group }));
-
-  // 群體色雲：低彩度、無框線，不搶過參與者本身。
-  if (result.k >= 2) {
-    for (const group of result.groups) {
-      const members = screenPoints.filter((p) => p.group === group.id);
-      if (members.length < 3) continue;
-      svg.append(
-        svgEl("path", {
-          d: hullPath(members, 26),
-          fill: groupColor(group.id),
-          "fill-opacity": 0.13,
-          filter: "url(#hull-blur)",
-        }),
-      );
-    }
-  }
-
-  screenPoints.forEach((point, index) => {
-    const dot = svgEl("circle", {
-      cx: point.x.toFixed(1),
-      cy: point.y.toFixed(1),
-      r: 5.5,
-      fill: groupColor(point.group),
-      "fill-opacity": 0.85,
-      stroke: "var(--surface)",
-      "stroke-width": 1.4,
-      class: "dot",
-    });
-    dot.style.animationDelay = `${Math.min(index * 8, 600)}ms`;
-    svg.append(dot);
-  });
-
-  // 群標籤回到原版的文字章，不用實心大圓遮住資料點。
-  if (result.k >= 2) {
-    for (const group of result.groups) {
-      const members = screenPoints.filter((p) => p.group === group.id);
-      if (members.length === 0) continue;
-      const topY = Math.min(...members.map((p) => p.y));
-      const centerX = members.reduce((sum, p) => sum + p.x, 0) / members.length;
-      const label = t("r.groupChip", { label: group.label, size: group.size });
-      const chipWidth = label.length * 8.2 + 26;
-      const chipY = Math.max(topY - 46, 8);
-      svg.append(
-        svgEl("rect", {
-          x: centerX - chipWidth / 2,
-          y: chipY,
-          width: chipWidth,
-          height: 26,
-          rx: 13,
-          fill: groupColor(group.id),
-          "fill-opacity": 0.12,
-        }),
-      );
-      const labelText = svgEl("text", {
-        x: centerX,
-        y: chipY + 17.5,
-        "text-anchor": "middle",
-        "font-size": 12.5,
-        "font-weight": 700,
-        fill: groupColor(group.id),
-      });
-      labelText.textContent = label;
-      svg.append(labelText);
-    }
-  }
-
-  if (you) {
-    const youX = sx(you.x);
-    const youY = sy(you.y);
-    svg.append(
-      svgEl("circle", {
-        cx: youX,
-        cy: youY,
-        r: 11,
-        fill: "none",
-        stroke: "currentColor",
-        "stroke-opacity": 0.3,
-        "stroke-width": 1.6,
-      }),
-    );
-    svg.append(
-      svgEl("circle", {
-        cx: youX,
-        cy: youY,
-        r: 6,
-        fill: "currentColor",
-        stroke: "var(--surface)",
-        "stroke-width": 2,
-      }),
-    );
-    const label = t("r.you");
-    const pillWidth = label.length * 9 + 18;
-    const pillY = Math.max(youY - 38, 6);
-    svg.append(
-      svgEl("rect", {
-        x: youX - pillWidth / 2,
-        y: pillY,
-        width: pillWidth,
-        height: 21,
-        rx: 10.5,
-        fill: "currentColor",
-      }),
-    );
-    const text = svgEl("text", {
-      x: youX,
-      y: pillY + 14.5,
-      "text-anchor": "middle",
-      "font-size": 11.5,
-      "font-weight": 700,
-      fill: "var(--surface)",
-    });
-    text.textContent = label;
-    svg.append(text);
-    show(document.getElementById("you-note"), true);
-  } else {
-    show(document.getElementById("you-note"), false);
-  }
-
-  container.append(svg);
-
-  for (const g of result.groups) {
-    if (result.k < 2) continue;
-    const dot = el("span", { class: "dot" });
-    dot.style.backgroundColor = groupColor(g.id);
-    legend.append(el("span", {}, [dot, t("r.groupLabel", { label: g.label, size: g.size })]));
-  }
+  const projected =
+    projectLocalParticipant(readLocalVotes(), result?.pcaModel, 1, result?.inclusionThreshold ?? 1) ||
+    you ||
+    null;
+  reportMap.setData(result, projected);
 }
 
 function smoothOrAutoScroll(target, options = { block: "center" }) {
   if (!target) return;
   const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   target.scrollIntoView({ behavior: prefersReduced ? "auto" : "smooth", ...options });
+}
+
+function focusStatement(sid) {
+  if (activeThemeFilter !== null) {
+    activeThemeFilter = null;
+    renderThemes(currentSynthesis?.themes || []);
+    renderStatements(currentMathResult);
+  }
+  const target = document.getElementById(`stmt-${sid}`);
+  if (target) {
+    smoothOrAutoScroll(target, { block: "center" });
+    target.classList.add("highlight-target");
+    target.focus();
+    setTimeout(() => target.classList.remove("highlight-target"), 2400);
+  }
 }
 
 function citationButton(sid) {
@@ -311,20 +113,7 @@ function citationButton(sid) {
     text: `#${sid}`,
     "aria-label": `${t("r.evidenceQuote")} #${sid}`,
   });
-  btn.addEventListener("click", () => {
-    if (activeThemeFilter !== null) {
-      activeThemeFilter = null;
-      renderThemes(currentSynthesis?.themes || []);
-      renderStatements(currentMathResult);
-    }
-    const target = document.getElementById(`stmt-${sid}`);
-    if (target) {
-      smoothOrAutoScroll(target, { block: "center" });
-      target.classList.add("highlight-target");
-      target.focus();
-      setTimeout(() => target.classList.remove("highlight-target"), 2400);
-    }
-  });
+  btn.addEventListener("click", () => focusStatement(sid));
   return btn;
 }
 
@@ -435,6 +224,7 @@ function renderAiOverview(synthesis, mathResult) {
 
   if (!synthesis || synthesis.status === "unavailable") {
     clearSynthesisDom();
+    reportMap.setSynthesis(null);
     setModelBadge(null);
     if (pendingPollTimer) {
       clearTimeout(pendingPollTimer);
@@ -453,6 +243,7 @@ function renderAiOverview(synthesis, mathResult) {
 
   if (synthesis.status === "insufficient") {
     clearSynthesisDom();
+    reportMap.setSynthesis(null);
     setModelBadge(null);
     if (pendingPollTimer) {
       clearTimeout(pendingPollTimer);
@@ -505,8 +296,10 @@ function renderAiOverview(synthesis, mathResult) {
       renderCommonGroundSynthesis(synthesis.commonGround);
       renderTensions(synthesis.tensions);
       renderGroupPortraits(synthesis.groupPortraits);
+      reportMap.setSynthesis(synthesis);
     } else {
       clearSynthesisDom();
+      reportMap.setSynthesis(null);
       setModelBadge(null);
       container.append(
         el("div", { class: "card notice" }, [
@@ -595,6 +388,7 @@ function renderAiOverview(synthesis, mathResult) {
   renderCommonGroundSynthesis(synthesis.commonGround);
   renderTensions(synthesis.tensions);
   renderGroupPortraits(synthesis.groupPortraits);
+  reportMap.setSynthesis(synthesis);
 }
 
 function renderThemes(themes) {

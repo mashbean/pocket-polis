@@ -273,4 +273,47 @@ describe("privacySafeMathResult（k-匿名）", () => {
       expect(residual === 0 || residual >= k || cells.length === 0).toBe(true);
     }
   });
+
+  it("當納入分群者低於 k-匿名下限時隱藏 pcaModel 以避免外洩少數人的平均值向量", () => {
+    const baseModel = {
+      sids: [1, 2],
+      colMeans: [0.5, -0.5],
+      comp1: [1, 0],
+      comp2: [0, 1],
+      groupCenters: [[0, 0]] as [number, number][],
+    };
+    const safeEnough = privacySafeMathResult({
+      computedAt: 1,
+      nParticipantsTotal: 5,
+      nParticipantsClustered: MIN_GROUP_STATS_SIZE,
+      nVotes: 6,
+      nStatements: 2,
+      inclusionThreshold: 2,
+      k: 1,
+      silhouette: null,
+      points: [],
+      groups: [],
+      consensus: { agree: [], disagree: [] },
+      statementStats: [],
+      pcaModel: baseModel,
+    });
+    expect(safeEnough.pcaModel).toEqual(baseModel);
+
+    const tooSmall = privacySafeMathResult({
+      computedAt: 1,
+      nParticipantsTotal: 2,
+      nParticipantsClustered: MIN_GROUP_STATS_SIZE - 1,
+      nVotes: 4,
+      nStatements: 2,
+      inclusionThreshold: 2,
+      k: 1,
+      silhouette: null,
+      points: [],
+      groups: [],
+      consensus: { agree: [], disagree: [] },
+      statementStats: [],
+      pcaModel: baseModel,
+    });
+    expect(tooSmall.pcaModel).toBeUndefined();
+  });
 });

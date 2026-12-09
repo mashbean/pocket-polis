@@ -8,6 +8,7 @@ import type {
   GroupResult,
   MathResult,
   OpinionPoint,
+  PcaModel,
   PipelineOutput,
   StatementStat,
   VoteRow,
@@ -81,19 +82,30 @@ export function computeMath(input: PipelineInput): PipelineOutput {
 
   const reps = representativeStatements(matrix, assignments, grouping.k);
   const groups: GroupResult[] = [];
+  const groupCenters: [number, number][] = [];
   for (let g = 0; g < grouping.k; g++) {
     const members = points.filter((p) => p.group === g);
-    const cx = members.reduce((s, p) => s + p.x, 0) / Math.max(members.length, 1);
-    const cy = members.reduce((s, p) => s + p.y, 0) / Math.max(members.length, 1);
+    const cx = round(members.reduce((s, p) => s + p.x, 0) / Math.max(members.length, 1));
+    const cy = round(members.reduce((s, p) => s + p.y, 0) / Math.max(members.length, 1));
+    const center: [number, number] = [cx, cy];
+    groupCenters.push(center);
     groups.push({
       id: g,
       label: GROUP_LABELS[g] ?? `${g + 1}`,
       size: members.length,
-      center: [round(cx), round(cy)],
+      center,
       representative: reps[g] ?? [],
       statementStats: groupStats[g] ?? [],
     });
   }
+
+  const pcaModel: PcaModel = {
+    sids: statementIds.slice(),
+    colMeans: Array.from(matrix.colMeans, round),
+    comp1: Array.from(comps[0], round),
+    comp2: Array.from(comps[1], round),
+    groupCenters,
+  };
 
   const consensus = consensusStatements(matrix, assignments, grouping.k);
   const bridging = bridgingRank(matrix, mulberry32(hashSeed(`${input.conversationId}:bridging:${votes.length}`)));
@@ -112,6 +124,7 @@ export function computeMath(input: PipelineInput): PipelineOutput {
       groups,
       consensus,
       bridging,
+      pcaModel,
     },
     pidPoints,
   };
@@ -166,6 +179,7 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
 
   return {
     ...result,
+    pcaModel: result.nParticipantsClustered >= k ? result.pcaModel : undefined,
     groups: result.groups.map((g) => {
       if (g.size < k) {
         const { statementStats: _omit, ...rest } = g;
