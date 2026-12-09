@@ -22,13 +22,37 @@ const submitMessage = document.getElementById("submit-message");
 const liveMapSection = document.getElementById("live-map-section");
 const liveMapReportLink = document.getElementById("live-map-report-link");
 
+const VALID_VOTE_VALUES = new Set([-1, 0, 1]);
+
+function sanitizeLocalVotes(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const cleaned = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!/^[1-9]\d*$/.test(k)) continue;
+    if (!VALID_VOTE_VALUES.has(v)) continue;
+    cleaned[k] = v;
+  }
+  return cleaned;
+}
+
 function readLocalVotes(key) {
   if (!key) return {};
   try {
     const raw = localStorage.getItem(key);
-    const parsed = raw ? JSON.parse(raw) : null;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const cleaned = sanitizeLocalVotes(parsed);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      Object.keys(cleaned).length !== Object.keys(parsed).length
+    ) {
+      writeLocalVotes(key, cleaned);
+    }
+    return cleaned;
   } catch {
+    writeLocalVotes(key, {});
     return {};
   }
 }
@@ -156,6 +180,10 @@ document.querySelector(".vote-buttons").addEventListener("click", async (event) 
   busy = true;
   const votedSid = current.sid;
   const voteVal = Number(button.dataset.vote);
+  if (!VALID_VOTE_VALUES.has(voteVal)) {
+    busy = false;
+    return;
+  }
   try {
     localVotes[String(votedSid)] = voteVal;
     writeLocalVotes(votesStorageKey, localVotes);

@@ -1,4 +1,4 @@
-import { el, groupColor, show } from "./common.js";
+import { accessibleTextColor, el, groupColor, show } from "./common.js";
 import { lang, t } from "./i18n.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -27,7 +27,8 @@ function tf(key, fallbackZh, fallbackEn, vars = {}) {
   if (val !== key) return val;
   let out = isZhLocale() ? fallbackZh : fallbackEn;
   for (const [k, v] of Object.entries(vars)) {
-    out = out.replaceAll(`{${k}}`, String(v));
+    const replacement = String(v);
+    out = out.replaceAll(`{${k}}`, () => replacement);
   }
   return out;
 }
@@ -160,7 +161,7 @@ function hullPath(points, padding) {
   return `${d}Z`;
 }
 
-function drawCanvasDots(canvas, points, toScreen, w, h) {
+function drawCanvasDots(canvas, points, toScreen, w, h, selectedGroupId = null) {
   const dpr = Math.max(2, window.devicePixelRatio || 1);
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
@@ -171,28 +172,33 @@ function drawCanvasDots(canvas, points, toScreen, w, h) {
   ctx.clearRect(0, 0, w, h);
 
   const surfaceColor =
-    getComputedStyle(document.documentElement).getPropertyValue("--surface").trim() || "#ffffff";
+    getComputedStyle(document.body || document.documentElement).getPropertyValue("--surface").trim() || "#ffffff";
   const groupColors = new Map();
   const radius = points.length > 900 ? 4.2 : 5.0;
 
   ctx.lineWidth = 1.2;
   ctx.strokeStyle = surfaceColor;
 
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i];
-    let color = groupColors.get(p.group);
-    if (!color) {
-      color = groupColor(p.group);
-      groupColors.set(p.group, color);
+  const passes = selectedGroupId === null ? [null] : [false, true];
+  for (const wantSelected of passes) {
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const isSelected = selectedGroupId === null || p.group === selectedGroupId;
+      if (wantSelected !== null && isSelected !== wantSelected) continue;
+      let color = groupColors.get(p.group);
+      if (!color) {
+        color = groupColor(p.group);
+        groupColors.set(p.group, color);
+      }
+      const pos = toScreen(p);
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
+      ctx.globalAlpha = selectedGroupId === null ? 0.85 : isSelected ? 0.92 : 0.44;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.globalAlpha = selectedGroupId === null ? 0.92 : isSelected ? 0.96 : 0.5;
+      ctx.stroke();
     }
-    const pos = toScreen(p);
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
-    ctx.globalAlpha = 0.85;
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.globalAlpha = 0.92;
-    ctx.stroke();
   }
 }
 
@@ -251,6 +257,7 @@ export function createOpinionMapController(options) {
     downsampledNote = null,
     getStatementsMap = () => EMPTY_MAP,
     onCitationClick = null,
+    onSelectChange = null,
     canvasClass = "map-canvas",
   } = options;
 
@@ -260,12 +267,55 @@ export function createOpinionMapController(options) {
   let selectedGroupId = null;
   let viewport = null;
   let svgNode = null;
+  let canvasNodeRef = null;
   let youMarkerEl = null;
   let youWasVisible = false;
   let renderedStamp = "";
 
   function colorSchemeKey() {
-    return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+    const bodyTheme = document.body?.dataset?.presentTheme || "";
+    const darkMedia = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+    return `${darkMedia}:${bodyTheme}`;
+  }
+
+  function findGlobalStat(sid) {
+    return mathResult?.statementStats?.find((s) => s.sid === sid) || null;
+  }
+
+  function findGroupStat(group, sid) {
+    if (!group || group.statsRedacted || !Array.isArray(group.statementStats)) return null;
+    return group.statementStats.find((s) => s.sid === sid) || null;
+  }
+
+  function makeTallyPill(stat) {
+    if (!stat || !Number.isFinite(stat.seen) || stat.seen <= 0) return null;
+    return el("span", {
+      class: "tally-chip",
+      text: tf("r.tallyShort", "{a} 同意 · {d} 不同意 · {p} 略過／{n}", "{a} agree · {d} disagree · {p} pass / {n}", {
+        a: formatCount(stat.agrees ?? 0),
+        d: formatCount(stat.disagrees ?? 0),
+        p: formatCount(stat.passes ?? 0),
+        n: formatCount(stat.seen),
+      }),
+    });
+  }
+
+  function bindCardClick(item, sid) {
+    if (!onCitationClick || !sid) return;
+    item.classList.add("is-clickable");
+    item.addEventListener("click", (event) => {
+      if (event.target.closest("button")) return;
+      onCitationClick(sid);
+    });
+  }
+
+  function repTagNode(pPct, dirText, xRatio) {
+    const full = t("r.repLine", { p: pPct, dir: dirText, x: xRatio });
+    const sep = full.search(/\s*[（(]/);
+    if (sep <= 0) {
+      return el("span", { class: "tag", text: full });
+    }
+    return [full.slice(0, sep), full.slice(sep)];
   }
 
   function makeCitationChip(sid) {
@@ -338,8 +388,25 @@ export function createOpinionMapController(options) {
       }
       for (const badge of svgNode.querySelectorAll(".map-cluster-badge")) {
         const gid = Number(badge.getAttribute("data-group-id"));
-        badge.classList.toggle("is-selected", selectedGroupId === gid);
+        const isSel = selectedGroupId === gid;
+        badge.classList.toggle("is-selected", isSel);
+        const color = badge.getAttribute("data-color") || groupColor(gid);
+        const fg = accessibleTextColor(color);
+        const bg = badge.querySelector(".cluster-chip-bg");
+        const dot = badge.querySelector(".cluster-chip-dot");
+        const txt = badge.querySelector(".cluster-chip-text");
+        if (bg) bg.setAttribute("fill", isSel ? color : "var(--surface)");
+        if (dot) dot.setAttribute("fill", isSel ? fg : color);
+        if (txt) txt.setAttribute("fill", isSel ? fg : "var(--text)");
       }
+      for (const dot of svgNode.querySelectorAll("circle.dot")) {
+        const gid = Number(dot.getAttribute("data-group-id"));
+        const isDimmed = selectedGroupId !== null && gid !== selectedGroupId;
+        dot.classList.toggle("is-dimmed", isDimmed);
+      }
+    }
+    if (canvasNodeRef && viewport && Array.isArray(mathResult?.points)) {
+      drawCanvasDots(canvasNodeRef, mathResult.points, viewport.toScreen, W, H, selectedGroupId);
     }
     if (legendContainer) {
       for (const pill of legendContainer.querySelectorAll(".legend-pill")) {
@@ -359,6 +426,11 @@ export function createOpinionMapController(options) {
       return;
     }
     if (!you) {
+      if (document.body?.classList.contains("present-mode")) {
+        statusNode.textContent = "";
+        show(statusNode, false);
+        return;
+      }
       statusNode.textContent = tf(
         "m.voteToAppear",
         "投下第一票後，地圖會即時顯示「你」所在的位置。",
@@ -407,13 +479,14 @@ export function createOpinionMapController(options) {
     uncommonBtn.addEventListener("click", () => selectGroup(null));
     legendContainer.append(uncommonBtn);
 
+    const isPresent = Boolean(document.body?.classList.contains("present-mode"));
     for (const g of mathResult.groups || []) {
       const dot = el("span", { class: "dot" });
       dot.style.backgroundColor = groupColor(g.id);
       const isYou = Boolean(you && you.group === g.id);
       const children = [
         dot,
-        t("r.groupLabel", { label: g.label, size: formatCount(g.size) }),
+        t(isPresent ? "r.groupChip" : "r.groupLabel", { label: g.label, size: formatCount(g.size) }),
         isYou ? el("span", { class: "you-pill-tag", text: t("r.you") }) : null,
       ];
       const pill = el(
@@ -455,24 +528,38 @@ export function createOpinionMapController(options) {
       if (cg.summary) {
         bodyNodes.push(el("p", { class: "cg-summary lead-text", text: cg.summary }));
       }
+      const isPresent = Boolean(document.body?.classList.contains("present-mode"));
       const list = el("div", { class: "inspector-points-list" });
       for (const kp of cg.keyPoints) {
         const dir = kp.direction === "disagree" ? "disagree" : "agree";
         const tagText = dir === "disagree" ? t("r.mostlyDisagree") : t("r.mostlyAgree");
+        const primarySid = Array.isArray(kp.citedStatementIds) && kp.citedStatementIds.length > 0
+          ? kp.citedStatementIds[0]
+          : null;
+        const primaryStmt = primarySid ? stmtMap.get(primarySid) : null;
+        const bodyDesc =
+          isPresent && kp.citedStatementIds?.length === 1 && primaryStmt?.text
+            ? primaryStmt.text
+            : kp.description;
         const cites =
           onCitationClick && Array.isArray(kp.citedStatementIds) && kp.citedStatementIds.length > 0
-            ? el("div", { class: "citations-row" }, kp.citedStatementIds.map(makeCitationChip))
-            : null;
-        list.append(
-          el("div", { class: "inspector-point-item" }, [
-            el("div", { class: "cg-point-header" }, [
-              el("strong", { text: kp.title }),
-              el("span", { class: `tag ${dir}`, text: tagText }),
-            ]),
-            kp.description ? el("p", { class: "muted", text: kp.description }) : null,
-            cites,
+            ? el("div", { class: "citations-row" }, [
+                ...kp.citedStatementIds.map(makeCitationChip),
+                makeTallyPill(findGlobalStat(primarySid)),
+              ])
+            : primarySid
+              ? el("div", { class: "citations-row" }, [makeTallyPill(findGlobalStat(primarySid))])
+              : null;
+        const item = el("div", { class: "inspector-point-item" }, [
+          el("div", { class: "cg-point-header" }, [
+            el("strong", { text: kp.title }),
+            el("span", { class: `tag ${dir}`, text: tagText }),
           ]),
-        );
+          bodyDesc ? el("p", { class: "muted", dir: "auto", text: bodyDesc }) : null,
+          cites,
+        ]);
+        bindCardClick(item, primarySid);
+        list.append(item);
       }
       bodyNodes.push(list);
     } else {
@@ -487,17 +574,18 @@ export function createOpinionMapController(options) {
         for (const entry of entries) {
           const st = stmtMap.get(entry.sid);
           const pct = `${Math.round(entry.prob * 100)}%`;
-          list.append(
-            el("div", { class: "inspector-point-item" }, [
-              el("div", { class: "inspector-stmt-line" }, [
-                el("span", { dir: "auto", text: st ? st.text : `#${entry.sid}` }),
-              ]),
-              el("div", { class: "statement-meta-row" }, [
-                el("span", { class: `tag ${entry.cls}`, text: `${entry.label} ${pct}` }),
-                onCitationClick ? makeCitationChip(entry.sid) : null,
-              ]),
+          const item = el("div", { class: "inspector-point-item" }, [
+            el("div", { class: "inspector-stmt-line" }, [
+              el("span", { dir: "auto", text: st ? st.text : `#${entry.sid}` }),
             ]),
-          );
+            el("div", { class: "statement-meta-row" }, [
+              el("span", { class: `tag ${entry.cls}`, text: `${entry.label} ${pct}` }),
+              onCitationClick ? makeCitationChip(entry.sid) : null,
+              makeTallyPill(findGlobalStat(entry.sid)),
+            ]),
+          ]);
+          bindCardClick(item, entry.sid);
+          list.append(item);
         }
         bodyNodes.push(list);
       } else {
@@ -509,17 +597,18 @@ export function createOpinionMapController(options) {
           for (const b of bridges) {
             const st = stmtMap.get(b.sid);
             const score = (b.score >= 0 ? "+" : "") + b.score.toFixed(2);
-            list.append(
-              el("div", { class: "inspector-point-item" }, [
-                el("div", { class: "inspector-stmt-line" }, [
-                  el("span", { dir: "auto", text: st ? st.text : `#${b.sid}` }),
-                ]),
-                el("div", { class: "statement-meta-row" }, [
-                  el("span", { class: "tag agree", text: t("r.bridgingScore", { score }) }),
-                  onCitationClick ? makeCitationChip(b.sid) : null,
-                ]),
+            const item = el("div", { class: "inspector-point-item" }, [
+              el("div", { class: "inspector-stmt-line" }, [
+                el("span", { dir: "auto", text: st ? st.text : `#${b.sid}` }),
               ]),
-            );
+              el("div", { class: "statement-meta-row" }, [
+                el("span", { class: "tag agree", text: t("r.bridgingScore", { score }) }),
+                onCitationClick ? makeCitationChip(b.sid) : null,
+                makeTallyPill(findGlobalStat(b.sid)),
+              ]),
+            ]);
+            bindCardClick(item, b.sid);
+            list.append(item);
           }
           bodyNodes.push(list);
         } else {
@@ -581,21 +670,35 @@ export function createOpinionMapController(options) {
         const list = el("div", { class: "inspector-points-list" });
         for (const r of reps) {
           const st = stmtMap.get(r.sid);
+          const groupTally = findGroupStat(group, r.sid);
+          const tally = groupTally || findGlobalStat(r.sid);
+          const rawCount = r.direction === "agree" ? groupTally?.agrees : groupTally?.disagrees;
+          const rawPct = groupTally && groupTally.seen > 0
+            ? Math.round((rawCount / groupTally.seen) * 100)
+            : Math.round(r.prob * 100);
           const dirText = r.direction === "agree" ? t("r.agreeWord") : t("r.disagreeWord");
-          list.append(
-            el("div", { class: "inspector-point-item" }, [
-              el("div", { class: "inspector-stmt-line" }, [
-                el("span", { dir: "auto", text: st ? st.text : `#${r.sid}` }),
-              ]),
-              el("div", { class: "statement-meta-row" }, [
-                el("span", {
-                  class: `tag ${r.direction}`,
-                  text: t("r.repLine", { p: Math.round(r.prob * 100), dir: dirText, x: r.repness.toFixed(1) }),
-                }),
-                onCitationClick ? makeCitationChip(r.sid) : null,
-              ]),
+          const parts = repTagNode(rawPct, dirText, r.repness.toFixed(1));
+          const tagEl = Array.isArray(parts)
+            ? el("span", { class: `tag ${r.direction}` }, [
+                el("span", { class: "rep-main", text: parts[0] }),
+                el("span", { class: "rep-ratio", text: parts[1] }),
+              ])
+            : el("span", {
+                class: `tag ${r.direction}`,
+                text: t("r.repLine", { p: rawPct, dir: dirText, x: r.repness.toFixed(1) }),
+              });
+          const item = el("div", { class: "inspector-point-item" }, [
+            el("div", { class: "inspector-stmt-line" }, [
+              el("span", { dir: "auto", text: st ? st.text : `#${r.sid}` }),
             ]),
-          );
+            el("div", { class: "statement-meta-row" }, [
+              tagEl,
+              onCitationClick ? makeCitationChip(r.sid) : null,
+              makeTallyPill(tally),
+            ]),
+          ]);
+          bindCardClick(item, r.sid);
+          list.append(item);
         }
         bodyNodes.push(list);
       } else if (bodyNodes.length === 0) {
@@ -639,12 +742,14 @@ export function createOpinionMapController(options) {
     }
     syncSelectionVisuals();
     renderInspector();
+    if (typeof onSelectChange === "function") onSelectChange(selectedGroupId);
   }
 
   function renderMapGeometry() {
     if (!mapContainer) return;
     mapContainer.replaceChildren();
     svgNode = null;
+    canvasNodeRef = null;
     youMarkerEl = null;
     youWasVisible = false;
     viewport = null;
@@ -759,7 +864,8 @@ export function createOpinionMapController(options) {
     } else {
       for (let idx = 0; idx < mathResult.points.length; idx++) {
         const pt = viewport.toScreen(mathResult.points[idx]);
-        const color = groupColor(mathResult.points[idx].group);
+        const ptGroup = mathResult.points[idx].group;
+        const color = groupColor(ptGroup);
         const circle = svgEl("circle", {
           cx: pt.x.toFixed(1),
           cy: pt.y.toFixed(1),
@@ -768,6 +874,7 @@ export function createOpinionMapController(options) {
           "fill-opacity": "0.85",
           stroke: "var(--surface)",
           "stroke-width": "1.4",
+          "data-group-id": String(ptGroup),
           class: "dot",
         });
         circle.style.animationDelay = `${Math.min(idx * 8, 600)}ms`;
@@ -775,8 +882,9 @@ export function createOpinionMapController(options) {
       }
     }
 
-    // Layer 3: clickable translucent chip badges (non-occluding over data dots)
+    // Layer 3: clickable high-contrast pill badges (non-occluding + pairwise collision guard)
     if (groups.length >= 2 || (mathResult.k ?? 0) >= 2) {
+      const placedChips = [];
       for (const g of groups) {
         const gPoints = groupScreenPts.get(g.id) || [];
         let centerX = w / 2;
@@ -796,33 +904,54 @@ export function createOpinionMapController(options) {
         }
         const color = groupColor(g.id);
         const label = t("r.groupChip", { label: g.label, size: formatCount(g.size) });
-        const chipWidth = Math.max(82, label.length * 8.2 + 26);
+        const chipWidth = Math.max(96, label.length * 8.8 + 40);
+        const chipH = 30;
         const chipX = Math.max(chipWidth / 2 + 8, Math.min(w - chipWidth / 2 - 8, centerX));
-        const chipY = Math.max(topY - 46, 8);
+        let chipY = Math.max(topY - 46, 8);
+        for (let guard = 0; guard < 6; guard++) {
+          const overlaps = placedChips.some(
+            (p) =>
+              Math.abs(chipX - p.cx) < (chipWidth + p.w) / 2 + 6 &&
+              Math.abs(chipY - p.y) < chipH + 6,
+          );
+          if (!overlaps) break;
+          chipY = Math.max(8, Math.min(h - chipH - 8, chipY + (chipY > h / 2 ? -(chipH + 6) : chipH + 6)));
+        }
+        placedChips.push({ cx: chipX, y: chipY, w: chipWidth });
+
         const badgeGroup = svgEl("g", {
           class: "map-cluster-badge",
           "data-group-id": String(g.id),
+          "data-color": color,
         });
         const labelRect = svgEl("rect", {
           x: (chipX - chipWidth / 2).toFixed(1),
           y: chipY.toFixed(1),
           width: chipWidth.toFixed(1),
-          height: "26",
-          rx: "13",
-          fill: color,
+          height: String(chipH),
+          rx: String(chipH / 2),
+          fill: "var(--surface)",
           stroke: color,
           class: "cluster-chip-bg",
         });
-        const labelText = svgEl("text", {
-          x: chipX.toFixed(1),
-          y: (chipY + 17.5).toFixed(1),
-          "text-anchor": "middle",
-          "font-size": "12.5",
-          "font-weight": "700",
+        const dotEl = svgEl("circle", {
+          cx: (chipX - chipWidth / 2 + 15).toFixed(1),
+          cy: (chipY + chipH / 2).toFixed(1),
+          r: "4.5",
           fill: color,
+          class: "cluster-chip-dot",
+        });
+        const labelText = svgEl("text", {
+          x: (chipX + 6).toFixed(1),
+          y: (chipY + 19.5).toFixed(1),
+          "text-anchor": "middle",
+          "font-size": "14.5",
+          "font-weight": "700",
+          fill: "var(--text)",
+          class: "cluster-chip-text",
         });
         labelText.textContent = label;
-        badgeGroup.append(labelRect, labelText);
+        badgeGroup.append(labelRect, dotEl, labelText);
         badgeGroup.addEventListener("click", (event) => {
           event.stopPropagation();
           selectGroup(selectedGroupId === g.id ? null : g.id);
@@ -836,8 +965,9 @@ export function createOpinionMapController(options) {
     svg.append(youMarkerEl);
 
     if (canvasNode) {
+      canvasNodeRef = canvasNode;
       mapContainer.append(el("div", { class: "map-stage" }, [canvasNode, svg]));
-      drawCanvasDots(canvasNode, mathResult.points, viewport.toScreen, w, h);
+      drawCanvasDots(canvasNode, mathResult.points, viewport.toScreen, w, h, selectedGroupId);
     } else {
       mapContainer.append(svg);
     }
@@ -916,6 +1046,10 @@ export function createOpinionMapController(options) {
 
     getSelectedGroupId() {
       return selectedGroupId;
+    },
+
+    getGroupIds() {
+      return (mathResult?.groups || []).map((g) => g.id);
     },
   };
 }

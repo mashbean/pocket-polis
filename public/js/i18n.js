@@ -94,6 +94,7 @@ export const STRINGS = {
     "Each dot is one participant: the more similarly two people voted, the closer they sit, and colors mark groups of like-minded voters. Participants with too few votes yet don't appear.",
   ],
   "r.mapEmpty": ["投票的人夠多之後，這裡會長出意見地圖。", "The map appears once enough people have voted."],
+  "r.mapDownsampled": ["地圖顯示 {shown} / {total} 位參與者", "Showing {shown} of {total} participants on map"],
   "r.youNote": ["標著「你」的深色圓點，就是你的位置。", "The dark dot labeled \"You\" is where you are."],
   "r.consensusTitle": ["跨群共識", "Common ground"],
   "r.consensusHint": [
@@ -130,7 +131,7 @@ export const STRINGS = {
   "r.allEmpty": ["還沒有意見。", "No statements yet."],
   "r.counts": [
     "{ap}% 同意（{a}）· {dp}% 不同意（{d}）· 略過 {p}",
-    "{ap}% agree ({a}) · {dp}% disagree ({d}) · pass {p}",
+    "{ap}% agree ({a}) · {dp}% disagree ({d}) · {p} pass",
   ],
   "r.participate": ["去投票", "Vote now"],
   "r.refresh": ["重新整理結果", "Refresh"],
@@ -160,6 +161,23 @@ export const STRINGS = {
     "Same format as the comments.csv from a pol.is report, ready for AI sensemaking tools; authors are anonymized as sequence numbers.",
   ],
   "r.exportSensemaker": ["試試 vTaiwan Sensemaker →", "Try vTaiwan Sensemaker →"],
+  "r.presentMode": ["簡報模式", "Present mode"],
+  "r.exitPresentMode": ["退出簡報模式", "Exit present mode"],
+  "r.stageMap": ["意見地圖", "Map"],
+  "r.stageTensions": ["張力與提問", "Tensions"],
+  "r.stageBridging": ["橋接排序", "Bridging"],
+  "r.stageSummary": ["重點綜整", "Summary"],
+  "r.stageAll": ["全部意見", "All cards"],
+  "r.presentPrev": ["上一步", "Prev"],
+  "r.presentNext": ["下一步", "Next"],
+  "r.presentDark": ["深色", "Dark"],
+  "r.presentLight": ["淺色", "Light"],
+  "r.spotlightClose": ["關閉", "Close"],
+  "r.votesTotal": ["共 {n} 票", "{n} votes"],
+  "r.tallyShort": ["{a} 同意 · {d} 不同意 · {p} 略過／{n}", "{a} agree · {d} disagree · {p} pass / {n}"],
+  "r.passWord": ["略過", "pass"],
+  "r.tensionsPage": ["第 {page}／{total} 頁", "Page {page} of {total}"],
+  "r.onMap": ["{n} 人入圖", "{n} on map"],
 
   // 互動意見地圖與即時群組檢視
   "m.liveTitle": ["即時意見地圖", "Live opinion map"],
@@ -324,7 +342,8 @@ export function t(key, vars = {}) {
   const entry = STRINGS[key];
   let text = entry ? entry[lang === "en" ? 1 : 0] : key;
   for (const [name, value] of Object.entries(vars)) {
-    text = text.replaceAll(`{${name}}`, String(value));
+    const replacement = String(value);
+    text = text.replaceAll(`{${name}}`, () => replacement);
   }
   return text;
 }
