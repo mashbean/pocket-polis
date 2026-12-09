@@ -186,7 +186,7 @@ export const STRINGS = {
     "點選群組查看該群摘要；點選群外空白處查看罕見共識（Uncommon ground）。",
     "Click any cluster to see its group summary; click outside to see uncommon ground.",
   ],
-  "m.uncommonGround": ["Uncommon ground · 罕見共識", "Uncommon ground"],
+  "m.uncommonGround": ["罕見共識", "Uncommon ground"],
   "m.uncommonHint": [
     "不同立場群組之間依然共同認同的原則與意見。",
     "Principles and statements shared across otherwise divided groups.",

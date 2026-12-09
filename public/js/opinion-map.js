@@ -473,7 +473,7 @@ export function createOpinionMapController(options) {
       },
       [
         el("span", { class: "pill-spark", text: "✦" }),
-        tf("m.uncommonGround", "Uncommon ground · 罕見共識", "Uncommon ground"),
+        tf("m.uncommonGround", "罕見共識", "Uncommon ground"),
       ],
     );
     uncommonBtn.addEventListener("click", () => selectGroup(null));
@@ -509,7 +509,7 @@ export function createOpinionMapController(options) {
     const header = el("div", { class: "map-inspector-header" }, [
       el("div", {}, [
         el("h3", {
-          text: `✦ ${tf("m.uncommonGround", "Uncommon ground · 罕見共識", "Uncommon ground")}`,
+          text: `✦ ${tf("m.uncommonGround", "罕見共識", "Uncommon ground")}`,
         }),
         el("p", {
           class: "muted map-inspector-sub",
