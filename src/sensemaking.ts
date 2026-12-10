@@ -179,6 +179,7 @@ export interface EvidenceBuckets {
   consensusAgreeSids: Set<number>;
   consensusDisagreeSids: Set<number>;
   eligibleConsensusSids: Set<number>;
+  consensusMinProbMap?: Map<number, number>;
   eligibleTensionSids: Set<number>;
   statementStatsMap: Map<number, StatementStat>;
   groupStatsMap: Map<number, Map<number, StatementStat>>;
@@ -254,21 +255,30 @@ export function computeEvidenceBuckets(
   const consensusAgreeSids = new Set<number>();
   const consensusDisagreeSids = new Set<number>();
   const eligibleConsensusSids = new Set<number>();
+  const consensusMinProbMap = new Map<number, number>();
 
   if (mathResult.groups.length >= 2) {
     // 同意共識：全體檢定通過 且 每一個可報告群體的 pAgree >= 0.60
+    // 若僅因 1..k-1 位未分群餘數造成整列逐格抑制，改採僅依入圖群體計算的 k-匿名 minGroupProb（仍 fail-closed）
     for (const c of mathResult.consensus.agree) {
+      if (typeof c.minGroupProb === "number") consensusMinProbMap.set(c.sid, c.minGroupProb);
+      let allGroupsObserved = true;
       let allGroupsGte60 = true;
       for (const g of mathResult.groups) {
         if (!reportableGroupIds.has(g.id)) continue; // 僅小群無公開統計，僅由數學管線 consensus 檢定把關
         const gs = groupStatsMap.get(g.id)?.get(c.sid);
-        const agrees = gs ? gs.agrees : 0;
-        const seen = gs ? gs.seen : 0;
-        const pAgree = (agrees + 1) / (seen + 2);
+        if (!gs) {
+          allGroupsObserved = false;
+          break;
+        }
+        const pAgree = (gs.agrees + 1) / (gs.seen + 2);
         if (pAgree < 0.6) {
           allGroupsGte60 = false;
           break;
         }
+      }
+      if (!allGroupsObserved) {
+        allGroupsGte60 = typeof c.minGroupProb === "number" && c.minGroupProb >= 0.6;
       }
       if (allGroupsGte60) {
         consensusAgreeSids.add(c.sid);
@@ -278,17 +288,24 @@ export function computeEvidenceBuckets(
 
     // 不同意共識：全體檢定通過 且 每一個可報告群體的 pDisagree >= 0.60
     for (const c of mathResult.consensus.disagree) {
+      if (typeof c.minGroupProb === "number") consensusMinProbMap.set(c.sid, c.minGroupProb);
+      let allGroupsObserved = true;
       let allGroupsGte60 = true;
       for (const g of mathResult.groups) {
         if (!reportableGroupIds.has(g.id)) continue;
         const gs = groupStatsMap.get(g.id)?.get(c.sid);
-        const disagrees = gs ? gs.disagrees : 0;
-        const seen = gs ? gs.seen : 0;
-        const pDisagree = (disagrees + 1) / (seen + 2);
+        if (!gs) {
+          allGroupsObserved = false;
+          break;
+        }
+        const pDisagree = (gs.disagrees + 1) / (gs.seen + 2);
         if (pDisagree < 0.6) {
           allGroupsGte60 = false;
           break;
         }
+      }
+      if (!allGroupsObserved) {
+        allGroupsGte60 = typeof c.minGroupProb === "number" && c.minGroupProb >= 0.6;
       }
       if (allGroupsGte60) {
         consensusDisagreeSids.add(c.sid);
@@ -330,6 +347,7 @@ export function computeEvidenceBuckets(
     consensusAgreeSids,
     consensusDisagreeSids,
     eligibleConsensusSids,
+    consensusMinProbMap,
     eligibleTensionSids,
     statementStatsMap,
     groupStatsMap,
@@ -378,14 +396,27 @@ export function dropUnreportableGroups<T extends { groupPortraits?: unknown; ten
     }
   }
 
+  const synMeta = synthesis as { privacyVersion?: unknown; mathRevision?: unknown };
+  const isStalePrivacyCurrentSnapshot =
+    isSynthesisPrivacyCurrent(synMeta) &&
+    typeof synMeta.mathRevision === "number" &&
+    synMeta.mathRevision !== mathResult.computedAt;
+
   let portraits: unknown = synthesis.groupPortraits;
   if (Array.isArray(synthesis.groupPortraits)) {
     portraits = (synthesis.groupPortraits as SensemakingGroupPortrait[])
       .filter((p) => ok.has(p.groupId))
       .map((p) => {
         const allowed = repByGroup.get(p.groupId) ?? new Set();
+        const groupCellStats = buckets?.groupStatsMap.get(p.groupId);
         const filteredStances = Array.isArray(p.keyStances)
-          ? (p.keyStances as SensemakingGroupStance[]).filter((st) => allowed.has(st.sid))
+          ? (p.keyStances as SensemakingGroupStance[]).filter((st) => {
+              if (allowed.has(st.sid)) return true;
+              if (!isStalePrivacyCurrentSnapshot) return false;
+              if (!buckets || buckets.statementStatsMap.size === 0) return true;
+              if (!buckets.statementStatsMap.has(st.sid)) return true;
+              return Boolean(groupCellStats?.has(st.sid));
+            })
           : p.keyStances;
         // 若畫像的關鍵立場全被當前隱私規則抑制，仍保留畫像殼（標題與人數正確），但 citations 與 stances 清空
         if (filteredStances !== p.keyStances) {
@@ -408,13 +439,14 @@ export function dropUnreportableGroups<T extends { groupPortraits?: unknown; ten
       const groupA = groups.find((g) => g.id === t.groupAId);
       const groupB = groups.find((g) => g.id === t.groupBId);
       if (!groupA || !groupB) return false;
-      // 張力的每一條引用都必須在當前仍能區分該對群體且為 publishable
+      // 張力的每一條引用都必須在當前仍能區分該對群體且為 publishable（逾期等待冷卻期之現行隱私版快照仍嚴守格子可發佈性，不因群標號互換誤刪張力）
       if (!Array.isArray(t.citedStatementIds) || t.citedStatementIds.length === 0) return true;
       return (t.citedStatementIds as number[]).every((sid) => {
         // 若該 sid 不在當前 statementStatsMap（例如 mock 空統計），視為無法驗證而保留
         if (!buckets.statementStatsMap.has(sid)) return true;
         const gap = pairAgreeRateGap(buckets.groupStatsMap, sid, t.groupAId, t.groupBId);
         if (gap === null) return false;
+        if (isStalePrivacyCurrentSnapshot) return true;
         return distinguishesPair(buckets.groupStatsMap, reportableGroups(mathResult as MathResult).length, sid, groupA, groupB);
       });
     });
@@ -989,17 +1021,27 @@ export function rankConsensusSids(
   sids: Iterable<number>,
   groupStatsMap: Map<number, Map<number, StatementStat>>,
   groups: { id: number }[],
+  consensusMinProbMap?: Map<number, number>,
 ): number[] {
   const strength = (sid: number): number => {
     let min = 1;
+    let missingCell = false;
     for (const g of groups) {
       // 無逐陳述統計的群（低於 k-匿名下限）不參與排序，否則所有 sid 都被壓成 0.5 而退化為 sid 順序
       if ((groupStatsMap.get(g.id)?.size ?? 0) === 0) continue;
       const gs = groupStatsMap.get(g.id)?.get(sid);
-      const seen = gs ? gs.seen : 0;
-      const succ = gs ? Math.max(gs.agrees, gs.disagrees) : 0;
-      const p = (succ + 1) / (seen + 2);
+      if (!gs) {
+        missingCell = true;
+        continue;
+      }
+      const p = (Math.max(gs.agrees, gs.disagrees) + 1) / (gs.seen + 2);
       if (p < min) min = p;
+    }
+    if (missingCell && consensusMinProbMap?.has(sid)) {
+      return consensusMinProbMap.get(sid)!;
+    }
+    if (missingCell) {
+      return Math.min(min, 0.5);
     }
     return min;
   };
@@ -1029,6 +1071,7 @@ async function synthesizeDeliberation(
     consensusAgreeSids,
     consensusDisagreeSids,
     eligibleConsensusSids,
+    consensusMinProbMap,
     eligibleTensionSids,
     statementStatsMap,
     groupStatsMap,
@@ -1047,7 +1090,12 @@ async function synthesizeDeliberation(
 
   const shownConsensusSids = new Set<number>();
   const consensusItems: string[] = [];
-  const rankedConsensus = rankConsensusSids(eligibleConsensusSids, groupStatsMap, mathResult.groups).slice(
+  const rankedConsensus = rankConsensusSids(
+    eligibleConsensusSids,
+    groupStatsMap,
+    mathResult.groups,
+    consensusMinProbMap,
+  ).slice(
     0,
     MAX_CONSENSUS_PROMPT_STATEMENTS,
   );
@@ -1436,7 +1484,7 @@ ${groupPortraitsPrompt}`;
       const isDisagree = consensusDisagreeSids.has(sid);
       const pct = Math.round(((isDisagree ? stat.disagrees : stat.agrees) / stat.seen) * 100);
       commonGroundPoints.push({
-        title: sanitizeText(text, 50),
+        title: sanitizeText(text, 280),
         description:
           lang === "en"
             ? `Cross-group consensus: broadly ${isDisagree ? "disagreed with" : "agreed with"} (${pct}% ${isDisagree ? "disagree" : "agree"}).`
@@ -1559,7 +1607,7 @@ ${groupPortraitsPrompt}`;
         stances.push({
           sid: rep.sid,
           stance: rep.direction === "disagree" ? "disagree" : "agree",
-          summary: text ? sanitizeText(text, 120) : "",
+          summary: text ? sanitizeText(text, 280) : "",
         });
       }
     }
@@ -1611,19 +1659,23 @@ ${groupPortraitsPrompt}`;
         // 必須為 1..4 筆引用且全部為數字
         const allNumeric = rawCitations.length >= 1 && rawCitations.length <= 4 && numericCitations.length === rawCitations.length;
 
-        // 嚴格 Fail Closed：全部引用必須在 shownTensionSids 且真的區分「這一對」群體
-        // （兩群皆有觀測且同意率極差 >= 0.35，或雙群情境下為其中一群的代表性陳述），任一不合整條張力捨棄
-        const allValidEvidence =
+        // 嚴格 Fail Closed：全部引用必須為數字、在 shownTensionSids 內且兩群皆有真實觀測（seen > 0，防止幻覺/未觀測/共識句子）；
+        // 若僅有個別兩群皆有觀測的張力池陳述不區分「這一對」群體，僅剔除該無效引用並保留其餘合法對比引用，不再誤殺整條張力
+        const allObservedInPool =
           allNumeric &&
           numericCitations.every(
             (sid) =>
               shownTensionSids.has(sid) &&
-              distinguishesPair(groupStatsMap, reportable.length, sid, groupA, groupB),
+              pairAgreeRateGap(groupStatsMap, sid, groupA.id, groupB.id) !== null,
           );
+        const validPairCitations = allObservedInPool
+          ? numericCitations.filter((sid) =>
+              distinguishesPair(groupStatsMap, reportable.length, sid, groupA, groupB),
+            )
+          : [];
+        const dedupeCitations = [...new Set(validPairCitations)];
 
-        const dedupeCitations = allValidEvidence ? [...new Set(numericCitations)] : [];
-
-        if (topicClean && questionClean && allValidEvidence && dedupeCitations.length > 0) {
+        if (topicClean && questionClean && allObservedInPool && dedupeCitations.length > 0) {
           const groupAPerspective =
             typeof rec.groupAPerspective === "string" ? sanitizeText(rec.groupAPerspective, 300) : "";
           const groupBPerspective =
@@ -1631,7 +1683,7 @@ ${groupPortraitsPrompt}`;
           const tensionsText =
             typeof rec.tensions === "string" ? sanitizeText(rec.tensions, 600) : "";
           const tensionGroundedPcts = buildGroundedPercentages(
-            dedupeCitations,
+            [...new Set(numericCitations)],
             [groupA, groupB],
             false,
           );
@@ -1666,6 +1718,52 @@ ${groupPortraitsPrompt}`;
           if (tensions.length >= 6) break;
         }
       }
+    }
+  }
+  // 確定性備援張力（若模型未產出有效張力或全數被驗證捨棄，但統計上確實存在跨群分歧）
+  if (tensions.length === 0 && eligibleTensionSids.size > 0) {
+    const known = new Set(statements.map((s) => s.sid));
+    const pair = pickDeterministicTensionPair(reportable, groupStatsMap, eligibleTensionSids, known);
+    if (pair) {
+      const { gA, gB, cites } = pair;
+      const leadSid = cites[0]!;
+      const aStat = groupStatsMap.get(gA.id)?.get(leadSid);
+      const bStat = groupStatsMap.get(gB.id)?.get(leadSid);
+      const aPct = aStat && aStat.seen > 0 ? Math.round((aStat.agrees / aStat.seen) * 100) : null;
+      const bPct = bStat && bStat.seen > 0 ? Math.round((bStat.agrees / bStat.seen) * 100) : null;
+      tensions.push({
+        groupAId: gA.id,
+        groupALabel: gA.label,
+        groupBId: gB.id,
+        groupBLabel: gB.label,
+        topic:
+          lang === "en"
+            ? `Key divide between Group ${gA.label} and Group ${gB.label}`
+            : `第 ${gA.label} 群與第 ${gB.label} 群的主要分歧`,
+        groupAPerspective:
+          aPct !== null && aStat
+            ? lang === "en"
+              ? `Group ${gA.label}: ${aPct}% agree on #${leadSid} (${aStat.agrees}/${aStat.seen}).`
+              : `第 ${gA.label} 群對 #${leadSid} 有 ${aPct}% 同意（${aStat.agrees}/${aStat.seen}）。`
+            : lang === "en"
+              ? `Group ${gA.label} distinctive voting pattern.`
+              : `第 ${gA.label} 群的代表性投票傾向。`,
+        groupBPerspective:
+          bPct !== null && bStat
+            ? lang === "en"
+              ? `Group ${gB.label}: ${bPct}% agree on #${leadSid} (${bStat.agrees}/${bStat.seen}).`
+              : `第 ${gB.label} 群對 #${leadSid} 有 ${bPct}% 同意（${bStat.agrees}/${bStat.seen}）。`
+            : lang === "en"
+              ? `Group ${gB.label} distinctive voting pattern.`
+              : `第 ${gB.label} 群的代表性投票傾向。`,
+        tensions:
+          lang === "en"
+            ? `Groups ${gA.label} and ${gB.label} vote differently on these statements (agree-rate gap of at least ${Math.round(TENSION_AGREE_RATE_GAP * 100)} points, or a distinctive statement of one of the two groups).`
+            : `第 ${gA.label} 群與第 ${gB.label} 群在這些陳述上的投票方向不同（同意率差距至少 ${Math.round(TENSION_AGREE_RATE_GAP * 100)} 個百分點，或為其中一群的代表性陳述）。`,
+        bridgingQuestion:
+          lang === "en" ? "Which of these differences could be bridged first?" : "哪些分歧最有機會先被拉近？",
+        citedStatementIds: cites,
+      });
     }
   }
   const provenance: SensemakingProvenance = {
@@ -1707,7 +1805,7 @@ export function buildDeterministicSynthesis(
   mathRevision: number,
   now: number,
 ): SensemakingSynthesis {
-  const { consensusAgreeSids, consensusDisagreeSids, eligibleConsensusSids, eligibleTensionSids, statementStatsMap, groupStatsMap, reportableGroupIds } =
+  const { consensusAgreeSids, consensusDisagreeSids, eligibleConsensusSids, consensusMinProbMap, eligibleTensionSids, statementStatsMap, groupStatsMap, reportableGroupIds } =
     buckets;
   const known = new Set(statements.map((s) => s.sid));
   const assigned = new Set<number>();
@@ -1766,7 +1864,7 @@ export function buildDeterministicSynthesis(
     });
   }
   const keyPoints: SensemakingCommonGroundPoint[] = [];
-  for (const sid of rankConsensusSids(eligibleConsensusSids, groupStatsMap, mathResult.groups).slice(0, 5)) {
+  for (const sid of rankConsensusSids(eligibleConsensusSids, groupStatsMap, mathResult.groups, consensusMinProbMap).slice(0, 5)) {
     if (!known.has(sid)) continue;
     const text = statementMap.get(sid);
     const stat = statementStatsMap.get(sid);
@@ -1774,7 +1872,7 @@ export function buildDeterministicSynthesis(
     const isDisagree = consensusDisagreeSids.has(sid);
     const pct = Math.round(((isDisagree ? stat.disagrees : stat.agrees) / stat.seen) * 100);
     keyPoints.push({
-      title: sanitizeText(text, 50),
+      title: sanitizeText(text, 280),
       description:
         lang === "en"
           ? `Cross-group consensus: broadly ${isDisagree ? "disagreed with" : "agreed with"} (${pct}% ${isDisagree ? "disagree" : "agree"}).`
@@ -1792,7 +1890,7 @@ export function buildDeterministicSynthesis(
       .map((rep) => ({
         sid: rep.sid,
         stance: (rep.direction === "disagree" ? "disagree" : "agree") as "agree" | "disagree",
-        summary: sanitizeText(statementMap.get(rep.sid) || "", 120),
+        summary: sanitizeText(statementMap.get(rep.sid) || "", 280),
       }));
     return {
       groupId: g.id,
