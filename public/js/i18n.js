@@ -181,7 +181,7 @@ export const STRINGS = {
   "r.diverseTensionsTitle": ["多元張力光譜", "Diverse tension spectrum"],
   "r.diverseTensionsHint": [
     "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
-    "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing common ground.",
+    "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing uncommon ground.",
   ],
   "r.diverseTensionsCoverage": [
     "精選 {count} 則立場 · 涵蓋 {pct}%（{covered}／{total} 人）",

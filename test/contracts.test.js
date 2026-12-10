@@ -733,6 +733,9 @@ describe("即時互動意見地圖與本地投影（#live-map-section / opinion-
     expect(STRINGS["r.diverseTensionsHint"][0]).toBe(
       "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
     );
+    expect(STRINGS["r.diverseTensionsHint"][1]).toBe(
+      "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing uncommon ground.",
+    );
 
     for (const key of ["m.interactHint", "r.diverseTensionsTitle", "r.diverseTensionsHint", "r.diverseTensionsCoverage"]) {
       expect(STRINGS[key]).toHaveLength(2);
