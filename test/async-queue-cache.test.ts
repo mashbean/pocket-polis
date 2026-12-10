@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({
@@ -13,7 +14,7 @@ vi.mock("cloudflare:workers", () => ({
 
 import worker, { type SensemakingQueueMessage } from "../src/index";
 import { AI_ATTEMPT_WINDOW_MS, SYNTHESIS_AI_CLAIM_KEY } from "../src/ai-budget";
-import { Conversation } from "../src/conversation";
+import { Conversation, SYNTHESIS_PENDING_TIMEOUT_MS } from "../src/conversation";
 import { NeuronCoordinator } from "../src/neuron-coordinator";
 import { DETERMINISTIC_MODEL, SENSEMAKING_MODEL, SYNTHESIS_PRIVACY_VERSION } from "../src/sensemaking";
 
@@ -280,7 +281,7 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(res.needsEnqueue?.sourceRevision).toBe(2000000);
   });
 
-  it("佇列發送失敗時透過 markSensemakingEnqueueFailed 恢復狀態，不殘留 15 分鐘 pending", async () => {
+  it("佇列發送失敗時透過 markSensemakingEnqueueFailed 恢復狀態，不殘留 5 分鐘 pending", async () => {
     const ctx = {
       storage: {
         sql: new MockSqlStorage(),
@@ -1162,12 +1163,13 @@ describe("Per-conversation AI claim and deployment coordinator", () => {
     // 第一次：送件
     const first = await conv.checkOrStartSynthesis("conv123456", 0);
     expect(first.needsEnqueue?.sourceRevision).toBe(42);
-    // 15 分鐘內：pending，不重送
-    const during = await conv.checkOrStartSynthesis("conv123456", 10 * MIN);
+    // 5 分鐘內：pending，不重送
+    expect(SYNTHESIS_PENDING_TIMEOUT_MS).toBe(5 * MIN);
+    const during = await conv.checkOrStartSynthesis("conv123456", 4 * MIN);
     expect(during.response.status).toBe("pending");
     expect(during.needsEnqueue).toBeUndefined();
     // 逾時：以確定性摘要結案，不重送
-    const after = await conv.checkOrStartSynthesis("conv123456", 16 * MIN);
+    const after = await conv.checkOrStartSynthesis("conv123456", 6 * MIN);
     expect(after.needsEnqueue).toBeUndefined();
     expect(after.response.status).toBe("ready");
     if (after.response.status !== "ready") return;
@@ -1519,6 +1521,275 @@ describe("Per-conversation AI claim and deployment coordinator", () => {
     await coord.reserve(4000);
     await conv.processSensemakingJob(42, "job-1", 1000);
     expect(aiRun).not.toHaveBeenCalled();
+  });
+
+  it("preserves existing valid AI synthesis on transient deterministic fallback / error and persistDeterministicReady", async () => {
+    const { ctx } = convCtx();
+    const coord = makeCoordinator();
+    const readMeta = (key: string) =>
+      (ctx.storage.sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray()[0] as { value: string } | undefined)?.value ?? "";
+    const conv = new Conversation(ctx, {
+      AI: {
+        run: vi.fn(async () => {
+          throw new Error("transient upstream outage");
+        }),
+      },
+      NEURON_COORDINATOR: { getByName: () => coord },
+    } as any);
+    seedSynthesisReady(conv, ctx, 2000);
+
+    const validAi = {
+      version: "v1",
+      privacyVersion: SYNTHESIS_PRIVACY_VERSION,
+      status: "ready",
+      generationMode: "ai",
+      model: SENSEMAKING_MODEL,
+      generatedAt: 1000,
+      mathRevision: 40,
+      lang: "en",
+      overview: { summary: "Valid AI summary", participantContext: "10 clustered.", citedStatementIds: [1] },
+      themes: [{ id: "t1", title: "Theme", description: "Desc", primaryStatementIds: [1], secondaryStatementIds: [], statementIds: [1] }],
+      commonGround: { summary: "Shared", keyPoints: [{ title: "Point", description: "Desc", direction: "agree", citedStatementIds: [1] }] },
+      groupPortraits: [],
+      tensions: [],
+      provenance: {
+        generatedAt: 1000,
+        mathRevision: 40,
+        participantCount: 10,
+        clusteredCount: 10,
+        statementCount: 3,
+        voteCount: 50,
+        groupCount: 2,
+      },
+    };
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "synthesis_data", JSON.stringify(validAi));
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "synthesis_enqueued_revision", "42");
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await conv.processSensemakingJob(42, "job-1", 2000);
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    const stored = JSON.parse(readMeta("synthesis_data"));
+    expect(stored.generationMode).toBe("ai");
+    expect(stored.model).toBe(SENSEMAKING_MODEL);
+    expect(stored.generatedAt).toBe(1000);
+    expect(readMeta("synthesis_pending")).toBe("");
+    expect(readMeta("synthesis_enqueued_revision")).toBe("");
+    expect(readMeta(SYNTHESIS_AI_CLAIM_KEY)).toBe("");
+    const failure = JSON.parse(readMeta("synthesis_failure"));
+    expect(failure.retryAfter).toBe(32_000);
+    expect(failure.reason).toBe("transient_ai_fallback");
+
+    // Calling persistDeterministicReady directly when AI synthesis already cites only approved statements also preserves it
+    const returned = (conv as any).persistDeterministicReady(
+      "en",
+      "標題",
+      {
+        computedAt: 42,
+        nVotes: 50,
+        nParticipantsTotal: 10,
+        nParticipantsClustered: 10,
+        k: 2,
+        groups: [
+          { id: 0, label: "A", size: 5, representative: [], statementStats: [] },
+          { id: 1, label: "B", size: 5, representative: [], statementStats: [] },
+        ],
+        consensus: { agree: [], disagree: [] },
+        statementStats: [],
+        points: [],
+      },
+      [{ sid: 1, text: "s1" }, { sid: 2, text: "s2" }, { sid: 3, text: "s3" }],
+      42,
+      5000,
+    );
+    expect(returned.generationMode).toBe("ai");
+    expect(returned.isStale).toBe(true);
+    expect(JSON.parse(readMeta("synthesis_data")).generatedAt).toBe(1000);
+  });
+
+  it("moderateStatement keeps AI synthesis on pending reject/approve and invalidates only when an approved statement is rejected", async () => {
+    const db = new DatabaseSync(":memory:");
+    const sqlAdapter = {
+      exec(query: string, ...params: unknown[]) {
+        const stmt = db.prepare(query);
+        const bindParams = params.map((p) => (p === undefined ? null : p));
+        const trimmed = query.trim().toUpperCase();
+        const returnsRows =
+          trimmed.startsWith("SELECT") ||
+          trimmed.startsWith("WITH") ||
+          /\bRETURNING\b/i.test(query);
+        if (!returnsRows) {
+          stmt.run(...(bindParams as any[]));
+          return { toArray: () => [], one: () => ({}) };
+        }
+        const rows = stmt.all(...(bindParams as any[])).map((r) => ({ ...r }));
+        return {
+          toArray: () => rows,
+          one: () => {
+            if (rows.length === 0) throw new Error(`Expected one row: ${query}`);
+            return rows[0]!;
+          },
+        };
+      },
+    };
+    const ctx = {
+      storage: {
+        sql: sqlAdapter,
+        transactionSync: <T>(fn: () => T): T => fn(),
+      },
+    } as any;
+    const conv = new Conversation(ctx, {} as any);
+    (conv as any).migrate();
+    const now = Date.now();
+    sqlAdapter.exec(
+      `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      "settings",
+      JSON.stringify({
+        title: "Moderation Synthesis Test",
+        description: "Desc",
+        autoApprove: false,
+        allowSubmissions: true,
+        openData: true,
+        status: "open",
+        altUrl: "",
+      }),
+    );
+    sqlAdapter.exec(
+      `INSERT INTO statements (sid, text, is_seed, status, created_at) VALUES (?, ?, ?, ?, ?)`,
+      1,
+      "Approved statement",
+      1,
+      "approved",
+      now,
+    );
+    sqlAdapter.exec(
+      `INSERT INTO statements (sid, text, is_seed, status, created_at) VALUES (?, ?, ?, ?, ?)`,
+      2,
+      "Pending spam",
+      0,
+      "pending",
+      now,
+    );
+    sqlAdapter.exec(
+      `INSERT INTO statements (sid, text, is_seed, status, created_at) VALUES (?, ?, ?, ?, ?)`,
+      3,
+      "Pending valid",
+      0,
+      "pending",
+      now,
+    );
+    const readMeta = (key: string) =>
+      (sqlAdapter.exec(`SELECT value FROM meta WHERE key = ?`, key).toArray()[0] as { value: string } | undefined)?.value ?? "";
+    const validAi = {
+      version: "v1",
+      privacyVersion: SYNTHESIS_PRIVACY_VERSION,
+      status: "ready",
+      generationMode: "ai",
+      model: SENSEMAKING_MODEL,
+      generatedAt: now,
+      mathRevision: 10,
+      lang: "en",
+      overview: { summary: "Valid AI summary", participantContext: "10", citedStatementIds: [1] },
+      themes: [],
+      commonGround: { summary: "", keyPoints: [] },
+      groupPortraits: [],
+      tensions: [],
+      provenance: {
+        generatedAt: now,
+        mathRevision: 10,
+        participantCount: 10,
+        clusteredCount: 10,
+        statementCount: 1,
+        voteCount: 10,
+        groupCount: 2,
+      },
+    };
+    sqlAdapter.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, "synthesis_data", JSON.stringify(validAi));
+    sqlAdapter.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, "synthesis_enqueued_revision", "10");
+
+    // 1. pending -> rejected leaves synthesis_data and enqueued revision untouched
+    await conv.moderateStatement("", 2, "reject", true);
+    expect(JSON.parse(readMeta("synthesis_data")).generatedAt).toBe(now);
+    expect(readMeta("synthesis_enqueued_revision")).toBe("10");
+
+    // 2. pending -> approved preserves synthesis_data and clears only synthesis_enqueued_revision
+    await conv.moderateStatement("", 3, "approve", true);
+    expect(JSON.parse(readMeta("synthesis_data")).generatedAt).toBe(now);
+    expect(readMeta("synthesis_enqueued_revision")).toBe("");
+
+    // 3. approved -> rejected immediately clears synthesis_data
+    sqlAdapter.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, "synthesis_enqueued_revision", "10");
+    await conv.moderateStatement("", 1, "reject", true);
+    expect(readMeta("synthesis_data")).toBe("");
+    expect(readMeta("synthesis_enqueued_revision")).toBe("");
+  });
+
+  it("auto-upgrades cooldown deterministic fallback after 24h freshness window without re-enqueuing settled revisions", async () => {
+    const { ctx } = convCtx();
+    const conv = new Conversation(ctx, {} as any);
+    ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+      "settings",
+      JSON.stringify({ title: "標題", description: "說明", autoApprove: true }),
+    );
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "conv123456");
+    vi.spyOn(conv as any, "getResults").mockResolvedValue({
+      result: {
+        computedAt: 42,
+        k: 2,
+        nParticipantsClustered: 10,
+        nParticipantsTotal: 10,
+        nVotes: 50,
+        statementStats: [],
+        consensus: { agree: [], disagree: [] },
+        groups: [
+          { id: 0, label: "A", size: 5, representative: [], statementStats: [] },
+          { id: 1, label: "B", size: 5, representative: [], statementStats: [] },
+        ],
+      },
+      you: null,
+    });
+    vi.spyOn(conv, "publicStatements").mockResolvedValue({
+      statements: [{ sid: 1, text: "s1" }, { sid: 2, text: "s2" }, { sid: 3, text: "s3" }],
+    });
+
+    const cooldownDet = {
+      version: "v1",
+      privacyVersion: SYNTHESIS_PRIVACY_VERSION,
+      status: "ready",
+      generationMode: "deterministic",
+      model: DETERMINISTIC_MODEL,
+      generatedAt: 1000,
+      mathRevision: 42,
+      lang: "zh",
+      overview: { summary: "Fallback", participantContext: "10", citedStatementIds: [] },
+      themes: [],
+      commonGround: { summary: "", keyPoints: [] },
+      groupPortraits: [],
+      tensions: [],
+      provenance: {
+        generatedAt: 1000,
+        mathRevision: 42,
+        participantCount: 10,
+        clusteredCount: 10,
+        statementCount: 3,
+        voteCount: 50,
+        groupCount: 2,
+      },
+    };
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "synthesis_data", JSON.stringify(cooldownDet));
+
+    // Inside 24h freshness window: serves deterministic fallback cleanly without enqueue
+    const duringWindow = await conv.checkOrStartSynthesis("conv123456", 5000);
+    expect(duringWindow.needsEnqueue).toBeUndefined();
+    expect(duringWindow.response.status).toBe("ready");
+
+    // Once 24h elapsed without synthesis_enqueued_revision matching 42: enqueues AI upgrade
+    const afterWindow = await conv.checkOrStartSynthesis("conv123456", 1000 + AI_ATTEMPT_WINDOW_MS + 100);
+    expect(afterWindow.needsEnqueue?.sourceRevision).toBe(42);
   });
 
 });
