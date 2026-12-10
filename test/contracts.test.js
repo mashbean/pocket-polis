@@ -699,4 +699,45 @@ describe("即時互動意見地圖與本地投影（#live-map-section / opinion-
     expect(participateJs).toContain("function sanitizeLocalVotes(");
     expect(participateJs).toContain("VALID_VOTE_VALUES");
   });
+
+  it("DiverseBJR 多元張力光譜收斂於罕見共識分頁、純文字 arXiv 引註（無外部連結）、立場色卡與無 innerHTML 契約", () => {
+    const reportHtml = read("public/report.html");
+    const reportJs = read("public/js/report.js");
+    const opinionMapJs = read("public/js/opinion-map.js");
+    const css = read("public/style.css");
+    const guideZh = read("public/guide.html");
+    const guideEn = read("public/guide-en.html");
+
+    expect(reportHtml).not.toContain('id="diverse-tensions-main"');
+    expect(reportHtml).toContain('id="diverse-tensions-present"');
+    expect(reportJs).toContain("function buildDiverseTensionsCard");
+    expect(reportJs).toContain("function renderDiverseTensions");
+    expect(reportJs).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(opinionMapJs).toContain("function buildDiverseTensionsSubSection");
+    expect(opinionMapJs).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(opinionMapJs).not.toContain("selectDiverse");
+    expect(opinionMapJs).not.toContain("diverse-pill");
+    expect(guideZh).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(guideEn).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(guideZh).toContain("arXiv:2602.15439");
+    expect(guideEn).toContain("arXiv:2602.15439");
+
+    // 罕見共識與群組代表卡依正反方向上色且癒合 50 字前綴截斷標題
+    expect(opinionMapJs).toContain("inspector-stmt-card");
+    expect(opinionMapJs).toContain("primaryStmt.text.startsWith(kp.title)");
+    expect(reportJs).toContain("primaryStmt.text.startsWith(kp.title)");
+    expect(css).toContain(".inspector-stmt-card.stance-agree");
+    expect(css).toContain(".inspector-stmt-card.stance-disagree");
+
+    expect(STRINGS["r.diverseTensionsTitle"]).toEqual(["多元張力光譜", "Diverse tension spectrum"]);
+    expect(STRINGS["r.diverseTensionsHint"][0]).toBe(
+      "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
+    );
+
+    for (const key of ["m.interactHint", "r.diverseTensionsTitle", "r.diverseTensionsHint", "r.diverseTensionsCoverage"]) {
+      expect(STRINGS[key]).toHaveLength(2);
+      expect(STRINGS[key][0].length).toBeGreaterThan(0);
+      expect(STRINGS[key][1].length).toBeGreaterThan(0);
+    }
+  });
 });

@@ -178,13 +178,22 @@ export const STRINGS = {
   "r.passWord": ["略過", "pass"],
   "r.tensionsPage": ["第 {page}／{total} 頁", "Page {page} of {total}"],
   "r.onMap": ["{n} 人入圖", "{n} on map"],
+  "r.diverseTensionsTitle": ["多元張力光譜", "Diverse tension spectrum"],
+  "r.diverseTensionsHint": [
+    "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
+    "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing common ground.",
+  ],
+  "r.diverseTensionsCoverage": [
+    "精選 {count} 則立場 · 涵蓋 {pct}%（{covered}／{total} 人）",
+    "{count} stances · covers {pct}% ({covered}/{total} placed)",
+  ],
 
   // 互動意見地圖與即時群組檢視
   "m.liveTitle": ["即時意見地圖", "Live opinion map"],
   "m.fullReport": ["完整報告", "Full report"],
   "m.interactHint": [
-    "點選群組查看該群摘要；點選群外空白處查看罕見共識（Uncommon ground）。",
-    "Click any cluster to see its group summary; click outside to see uncommon ground.",
+    "點選群組查看該群摘要；回到「罕見共識」可同時瀏覽跨群共識與多元張力。",
+    "Click a group to inspect its summary, or return to Uncommon Ground for both shared principles and diverse tensions.",
   ],
   "m.uncommonGround": ["罕見共識", "Uncommon ground"],
   "m.uncommonHint": [

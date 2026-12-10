@@ -53,6 +53,8 @@ export interface ConsensusStatement {
   probTest: number;
   /** 各群機率的乘積（group-aware consensus metric） */
   metric: number;
+  /** 可報告群（size >= 3）皆滿足 seen >= 3 時，各可報告群偽機率 (succ+1)/(seen+2) 之最小值；僅依入圖者計算，不洩漏未分群餘數。條件未達為 null，舊版快取為 undefined。 */
+  minGroupProb?: number | null;
 }
 
 export interface OpinionPoint {
@@ -88,6 +90,35 @@ export interface BridgingResult {
   statements: BridgingStatement[];
 }
 
+export type DiverseTensionPolarity = "agree" | "disagree";
+
+export interface DiverseTensionStance {
+  sid: number;
+  direction: DiverseTensionPolarity;
+  /** 採此立場的入圖參與者人數 */
+  supportCount: number;
+  /** 採此立場者占全體入圖參與者的比例（0..1） */
+  supportShare: number;
+  /** 在此順位首次額外涵蓋到的入圖參與者人數 */
+  newlyCovered: number;
+  seen: number;
+  agrees: number;
+  disagrees: number;
+  passes: number;
+}
+
+export interface DiverseTensionsResult {
+  method: "diverse-bjr-bipolar";
+  targetK: number;
+  epsilon: number;
+  nParticipants: number;
+  minSeen: number;
+  coveredCount: number;
+  coverageRatio: number;
+  minPairwiseDistance: number | null;
+  stances: DiverseTensionStance[];
+}
+
 export interface MathResult {
   computedAt: number;
   nParticipantsTotal: number;
@@ -103,6 +134,8 @@ export interface MathResult {
   statementStats: StatementStat[];
   /** 橋接排序（Community Notes／Agora 式），只有陳述層級的彙整；納入分群者不足 4 人時為 null */
   bridging?: BridgingResult | null;
+  /** DiverseBJR 雙極多元張力光譜；納入分群者不足 4 人或無符合分歧陳述時為 null */
+  diverseTensions?: DiverseTensionsResult | null;
   /** Public linear PCA projection + group centers for 1st-vote live participant placement */
   pcaModel?: PcaModel;
 }

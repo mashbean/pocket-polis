@@ -537,8 +537,16 @@ export function createOpinionMapController(options) {
           ? kp.citedStatementIds[0]
           : null;
         const primaryStmt = primarySid ? stmtMap.get(primarySid) : null;
+        const useFullPrimaryTitle =
+          kp.citedStatementIds?.length === 1 &&
+          Boolean(primaryStmt?.text) &&
+          (synthesis?.generationMode === "deterministic" ||
+            (Boolean(kp.title) &&
+              primaryStmt.text.length > kp.title.length &&
+              primaryStmt.text.startsWith(kp.title)));
+        const pointTitle = useFullPrimaryTitle ? primaryStmt.text : kp.title;
         const bodyDesc =
-          isPresent && kp.citedStatementIds?.length === 1 && primaryStmt?.text
+          isPresent && kp.citedStatementIds?.length === 1 && primaryStmt?.text && !useFullPrimaryTitle
             ? primaryStmt.text
             : kp.description;
         const cites =
@@ -552,7 +560,7 @@ export function createOpinionMapController(options) {
               : null;
         const item = el("div", { class: "inspector-point-item" }, [
           el("div", { class: "cg-point-header" }, [
-            el("strong", { text: kp.title }),
+            el("strong", { dir: "auto", text: pointTitle }),
             el("span", { class: `tag ${dir}`, text: tagText }),
           ]),
           bodyDesc ? el("p", { class: "muted", dir: "auto", text: bodyDesc }) : null,
@@ -574,7 +582,8 @@ export function createOpinionMapController(options) {
         for (const entry of entries) {
           const st = stmtMap.get(entry.sid);
           const pct = `${Math.round(entry.prob * 100)}%`;
-          const item = el("div", { class: "inspector-point-item" }, [
+          const dirCls = entry.cls === "disagree" ? "stance-disagree" : "stance-agree";
+          const item = el("div", { class: `inspector-point-item inspector-stmt-card ${dirCls}` }, [
             el("div", { class: "inspector-stmt-line" }, [
               el("span", { dir: "auto", text: st ? st.text : `#${entry.sid}` }),
             ]),
@@ -617,11 +626,86 @@ export function createOpinionMapController(options) {
       }
     }
 
+    const diverseSub = buildDiverseTensionsSubSection(stmtMap);
+    if (diverseSub) bodyNodes.push(diverseSub);
+
     return el(
       "div",
       { class: "card map-inspector-card mode-uncommon", "data-mode": "uncommon-ground" },
       [header, ...bodyNodes],
     );
+  }
+
+  function buildDiverseTensionsSubSection(stmtMap) {
+    const dt = mathResult?.diverseTensions;
+    if (!dt || !Array.isArray(dt.stances) || dt.stances.length === 0) return null;
+    const count = dt.stances.length;
+    const pct = Math.round((dt.coverageRatio || 0) * 100);
+    const covText = tf(
+      "r.diverseTensionsCoverage",
+      "精選 {count} 則立場 · 涵蓋 {pct}%（{covered}／{total} 人）",
+      "{count} stances · covers {pct}% ({covered}/{total} placed)",
+      {
+        count: formatCount(count),
+        pct: formatCount(pct),
+        covered: formatCount(dt.coveredCount),
+        total: formatCount(dt.nParticipants),
+      },
+    );
+
+    const subHeader = el("div", { class: "inspector-sub-header" }, [
+      el("h4", {
+        text: `◈ ${tf("r.diverseTensionsTitle", "多元張力光譜", "Diverse tension spectrum")}`,
+      }),
+      el("span", { class: "badge diverse-coverage-badge", text: covText }),
+    ]);
+
+    const hint = el("p", {
+      class: "muted map-inspector-sub",
+      text: tf(
+        "r.diverseTensionsHint",
+        "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
+        "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing common ground.",
+      ),
+    });
+
+    const list = el("div", { class: "inspector-points-list" });
+    for (const stance of dt.stances) {
+      const stmt = stmtMap.get(stance.sid);
+      const seen = Math.max(1, stance.seen || 1);
+      const dirVotes = stance.direction === "agree" ? stance.agrees : stance.disagrees;
+      const dirPct = Math.round((dirVotes / seen) * 100);
+      const dirWord = stance.direction === "agree" ? t("r.agreeWord") : t("r.disagreeWord");
+      const dirCls = stance.direction === "disagree" ? "stance-disagree" : "stance-agree";
+      const globalStat = findGlobalStat(stance.sid) || {
+        agrees: stance.agrees,
+        disagrees: stance.disagrees,
+        passes: stance.passes,
+        seen: stance.seen,
+      };
+      const item = el("div", { class: `inspector-point-item inspector-stmt-card ${dirCls}` }, [
+        el("div", { class: "inspector-stmt-line" }, [
+          el("span", { dir: "auto", text: stmt ? stmt.text : `#${stance.sid}` }),
+        ]),
+        el("div", { class: "statement-meta-row" }, [
+          el("span", { class: `tag ${stance.direction}`, text: `${dirPct}% ${dirWord}` }),
+          el("span", {
+            class: "tally-chip",
+            text: `${formatCount(stance.supportCount)}/${formatCount(dt.nParticipants)}`,
+          }),
+          onCitationClick ? makeCitationChip(stance.sid) : null,
+          onCitationClick ? makeTallyPill(globalStat) : null,
+        ]),
+      ]);
+      bindCardClick(item, stance.sid);
+      list.append(item);
+    }
+
+    return el("div", { class: "inspector-subsection inspector-diverse-sub" }, [
+      subHeader,
+      hint,
+      list,
+    ]);
   }
 
   function renderGroupInspector(group, stmtMap) {
@@ -687,7 +771,8 @@ export function createOpinionMapController(options) {
                 class: `tag ${r.direction}`,
                 text: t("r.repLine", { p: rawPct, dir: dirText, x: r.repness.toFixed(1) }),
               });
-          const item = el("div", { class: "inspector-point-item" }, [
+          const dirCls = r.direction === "disagree" ? "stance-disagree" : "stance-agree";
+          const item = el("div", { class: `inspector-point-item inspector-stmt-card ${dirCls}` }, [
             el("div", { class: "inspector-stmt-line" }, [
               el("span", { dir: "auto", text: st ? st.text : `#${r.sid}` }),
             ]),

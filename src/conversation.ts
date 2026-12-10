@@ -132,7 +132,7 @@ function aiClaimBlocksAttempt(raw: string | null, now: number): boolean {
 }
 /** 已為此 revision 送過 Queue 訊息（送件失敗時清除）。防止逾時任務被同一 revision 重複送件。 */
 const SYNTHESIS_ENQUEUED_REVISION_KEY = "synthesis_enqueued_revision";
-const MATH_CACHE_SCHEMA_VERSION = 3;
+const MATH_CACHE_SCHEMA_VERSION = 4;
 
 interface MathCache {
   schemaVersion: number;
@@ -558,7 +558,23 @@ export class Conversation extends DurableObject<Env> {
       if (liveVotes !== cache.publicResult.nVotes) stale = true;
     }
 
-    if (stale) {
+    const missingDiverseTensions = Boolean(
+      cache &&
+        cache.publicResult.nParticipantsClustered >= 4 &&
+        cache.publicResult.diverseTensions === undefined,
+    );
+    const missingConsensusMinGroupProb = Boolean(
+      cache &&
+        cache.publicResult.k >= 2 &&
+        [
+          ...(cache.publicResult.consensus?.agree ?? []),
+          ...(cache.publicResult.consensus?.disagree ?? []),
+        ].some((c) => c.minGroupProb === undefined),
+    );
+
+    if (!fresh || missingDiverseTensions || missingConsensusMinGroupProb) {
+      fresh = this.recompute(id, now);
+    } else if (stale) {
       const lastAt = Number(this.getMeta("mathComputedAt") ?? "0");
       const minInterval = mathMinIntervalMs(cache?.publicResult.nVotes ?? 0);
       if (cache && now - lastAt < minInterval) {

@@ -163,11 +163,16 @@ describe("computeMath 整條管線", () => {
     expect(gx.statementStats?.find((s) => s.sid === 1)?.agrees).toBe(20);
     expect(gx.statementStats?.find((s) => s.sid === 5)?.disagrees).toBe(20);
 
-    // 共識：s9 應該是同意方向的第一名
+    // 共識：s9 應該是同意方向的第一名，且帶 k-匿名 minGroupProb
     expect(publicResult.consensus.agree.length).toBeGreaterThan(0);
     expect(publicResult.consensus.agree[0]!.sid).toBe(9);
+    expect(publicResult.consensus.agree[0]!.minGroupProb).toBeCloseTo(21 / 22, 4);
     // 對立句不該出現在共識清單
     for (const c of publicResult.consensus.agree) expect(c.sid).toBe(9);
+    // DiverseBJR 多元張力光譜：覆蓋兩大陣營且不含共識句 s9
+    expect(publicResult.diverseTensions).not.toBeNull();
+    expect(publicResult.diverseTensions!.stances.some((s) => s.sid === 9)).toBe(false);
+    expect(publicResult.diverseTensions!.coveredCount).toBe(40);
   });
 
   it("同輸入重算結果一致（決定性）", () => {

@@ -1,10 +1,12 @@
 import { bridgingRank } from "./bridging";
+import { diverseBjrTensions } from "./diverse-bjr";
 import { buildMatrix, inclusionThreshold } from "./matrix";
 import { chooseGroups } from "./kmeans";
 import { powerPCA, projectParticipants } from "./pca";
 import { consensusStatements, representativeStatements } from "./repness";
 import { hashSeed, mulberry32 } from "./rng";
 import type {
+  ConsensusStatement,
   GroupResult,
   MathResult,
   OpinionPoint,
@@ -51,6 +53,7 @@ export function computeMath(input: PipelineInput): PipelineOutput {
     consensus: { agree: [], disagree: [] },
     statementStats,
     bridging: null,
+    diverseTensions: null,
   };
 
   if (matrix.pids.length === 0 || statementIds.length === 0) {
@@ -107,8 +110,9 @@ export function computeMath(input: PipelineInput): PipelineOutput {
     groupCenters,
   };
 
-  const consensus = consensusStatements(matrix, assignments, grouping.k);
+  const consensus = consensusStatements(matrix, assignments, grouping.k, 5, MIN_GROUP_STATS_SIZE);
   const bridging = bridgingRank(matrix, mulberry32(hashSeed(`${input.conversationId}:bridging:${votes.length}`)));
+  const diverseTensions = diverseBjrTensions(matrix);
 
   const pidPoints: Record<string, OpinionPoint> = {};
   matrix.pids.forEach((pid, i) => {
@@ -124,6 +128,7 @@ export function computeMath(input: PipelineInput): PipelineOutput {
       groups,
       consensus,
       bridging,
+      diverseTensions,
       pcaModel,
     },
     pidPoints,
@@ -177,9 +182,33 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
     publishableSids.add(sid);
   }
 
+  const rawDiverse = result.diverseTensions ?? null;
+  const safeDiverse =
+    rawDiverse &&
+    result.nParticipantsClustered >= k &&
+    rawDiverse.stances.length > 0 &&
+    rawDiverse.stances.every((s) => s.seen >= k && s.supportCount >= k)
+      ? rawDiverse
+      : null;
+
+  const sanitizeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] => {
+    if (result.nParticipantsClustered < k || reportable.length < 2) {
+      return list.map((c) => ({ ...c, minGroupProb: null }));
+    }
+    if (k !== MIN_GROUP_STATS_SIZE) {
+      return list.map((c) => (publishableSids.has(c.sid) ? c : { ...c, minGroupProb: null }));
+    }
+    return list;
+  };
+
   return {
     ...result,
     pcaModel: result.nParticipantsClustered >= k ? result.pcaModel : undefined,
+    consensus: {
+      agree: sanitizeConsensus(result.consensus.agree),
+      disagree: sanitizeConsensus(result.consensus.disagree),
+    },
+    diverseTensions: safeDiverse,
     groups: result.groups.map((g) => {
       if (g.size < k) {
         const { statementStats: _omit, ...rest } = g;

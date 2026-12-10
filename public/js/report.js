@@ -90,6 +90,7 @@ function setPresentMode(enabled, options = {}) {
   }
   if (currentMathResult) {
     renderBridging(currentMathResult);
+    renderDiverseTensions(currentMathResult);
   }
   updatePresentHud();
   if (currentMathResult) {
@@ -344,7 +345,7 @@ function renderAiOverview(synthesis, mathResult) {
       ]);
       container.append(card);
       renderThemes(synthesis.themes);
-      renderCommonGroundSynthesis(synthesis.commonGround);
+      renderCommonGroundSynthesis(synthesis.commonGround, synthesis);
       renderTensions(synthesis.tensions);
       renderGroupPortraits(synthesis.groupPortraits);
       reportMap.setSynthesis(synthesis);
@@ -436,7 +437,7 @@ function renderAiOverview(synthesis, mathResult) {
   container.append(card);
 
   renderThemes(synthesis.themes);
-  renderCommonGroundSynthesis(synthesis.commonGround);
+  renderCommonGroundSynthesis(synthesis.commonGround, synthesis);
   renderTensions(synthesis.tensions);
   renderGroupPortraits(synthesis.groupPortraits);
   reportMap.setSynthesis(synthesis);
@@ -507,7 +508,7 @@ function renderThemes(themes) {
   container.append(filters);
 }
 
-function renderCommonGroundSynthesis(cg) {
+function renderCommonGroundSynthesis(cg, synthesis = currentSynthesis) {
   const container = document.getElementById("common-ground-container");
   container.replaceChildren();
   if (!cg) return;
@@ -523,8 +524,20 @@ function renderCommonGroundSynthesis(cg) {
       const dir = kp.direction || "agree";
       const tagText = dir === "disagree" ? t("r.mostlyDisagree") : t("r.mostlyAgree");
       const dirTag = el("span", { class: `tag ${dir}`, text: tagText });
+      const primarySid =
+        Array.isArray(kp.citedStatementIds) && kp.citedStatementIds.length === 1
+          ? kp.citedStatementIds[0]
+          : null;
+      const primaryStmt = primarySid ? statementIndex.get(primarySid) : null;
+      const useFullPrimaryTitle =
+        Boolean(primaryStmt?.text) &&
+        (synthesis?.generationMode === "deterministic" ||
+          (Boolean(kp.title) &&
+            primaryStmt.text.length > kp.title.length &&
+            primaryStmt.text.startsWith(kp.title)));
+      const pointTitle = useFullPrimaryTitle ? primaryStmt.text : kp.title;
       const header = el("div", { class: "cg-point-header" }, [
-        el("h4", { text: kp.title }),
+        el("h4", { dir: "auto", text: pointTitle }),
         dirTag,
       ]);
       const item = el("div", { class: "cg-point-item" }, [
@@ -824,6 +837,108 @@ function renderBridging(result) {
   }
 }
 
+function buildDiverseTensionsCard(result) {
+  const dt = result?.diverseTensions;
+  if (!dt || !Array.isArray(dt.stances) || dt.stances.length === 0) return null;
+
+  const pct = Math.round((dt.coverageRatio || 0) * 100);
+  const header = el("div", { class: "diverse-tensions-header" }, [
+    el("h3", {
+      text: tf("r.diverseTensionsTitle", "多元張力光譜", "Diverse tension spectrum"),
+    }),
+    el("span", {
+      class: "badge diverse-coverage-badge",
+      text: tf(
+        "r.diverseTensionsCoverage",
+        "精選 {count} 則立場 · 涵蓋 {pct}%（{covered}／{total} 人）",
+        "{count} stances · covers {pct}% ({covered}/{total} placed)",
+        {
+          count: formatNumber(dt.stances.length),
+          pct: formatNumber(pct),
+          covered: formatNumber(dt.coveredCount),
+          total: formatNumber(dt.nParticipants),
+        },
+      ),
+    }),
+  ]);
+
+  const hint = el("p", {
+    class: "muted",
+    text: tf(
+      "r.diverseTensionsHint",
+      "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
+      "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing common ground.",
+    ),
+  });
+
+  const list = el("div", { class: "diverse-stance-list" });
+  dt.stances.forEach((stance, idx) => {
+    const stmt = statementIndex.get(stance.sid);
+    const seen = Math.max(1, stance.seen || 1);
+    const dirVotes = stance.direction === "agree" ? stance.agrees : stance.disagrees;
+    const dirPct = Math.round((dirVotes / seen) * 100);
+    const dirWord = stance.direction === "agree" ? t("r.agreeWord") : t("r.disagreeWord");
+
+    const bar = el("div", { class: "vote-bar" });
+    for (const [cls, n] of [
+      ["agree", stance.agrees],
+      ["disagree", stance.disagrees],
+      ["pass", stance.passes],
+    ]) {
+      const seg = el("div", { class: cls });
+      seg.style.width = `${(n / seen) * 100}%`;
+      bar.append(seg);
+    }
+
+    const tallyText = tf(
+      "r.tallyShort",
+      "{a} 同意 · {d} 不同意 · {p} 略過／{n}",
+      "{a} agree · {d} disagree · {p} pass / {n}",
+      {
+        a: formatNumber(stance.agrees),
+        d: formatNumber(stance.disagrees),
+        p: formatNumber(stance.passes),
+        n: formatNumber(stance.seen),
+      },
+    );
+
+    const row = el("div", { class: `diverse-stance-row stance-${stance.direction}` }, [
+      el("span", { class: "diverse-stance-rank", text: String(idx + 1) }),
+      el("div", { class: "text" }, [
+        el("div", { class: "diverse-stance-top" }, [
+          citationButton(stance.sid),
+          el("span", { class: `tag ${stance.direction}`, text: `${dirPct}% ${dirWord}` }),
+          el("span", {
+            class: "tally-chip",
+            text: `${formatNumber(stance.supportCount)}/${formatNumber(dt.nParticipants)}`,
+          }),
+          el("span", { class: "tally-chip", text: tallyText }),
+        ]),
+        el("div", { class: "statement-body", dir: "auto", text: stmt ? stmt.text : `#${stance.sid}` }),
+        bar,
+      ]),
+    ]);
+    if (presentMode) {
+      row.classList.add("is-clickable");
+      row.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
+        focusStatement(stance.sid);
+      });
+    }
+    list.append(row);
+  });
+
+  return el("div", { class: "card diverse-tensions-card" }, [header, hint, list]);
+}
+
+function renderDiverseTensions(result) {
+  const container = document.getElementById("diverse-tensions-present");
+  if (!container) return;
+  container.replaceChildren();
+  const card = buildDiverseTensionsCard(result);
+  if (card) container.append(card);
+}
+
 function renderGroups(result) {
   const container = document.getElementById("groups-container");
   container.replaceChildren();
@@ -980,6 +1095,7 @@ async function refresh(options = {}) {
 
   renderStats(result);
   renderMap(result);
+  renderDiverseTensions(result);
   renderConsensus(result);
   renderBridging(result);
   renderGroups(result);
@@ -1078,8 +1194,9 @@ function setPresentStage(nextStage, opts = {}) {
       if (deep) deep.open = true;
     }
   }
-  if (presentStage === "tensions" && currentSynthesis?.tensions) {
-    renderTensions(currentSynthesis.tensions);
+  if (presentStage === "tensions") {
+    if (currentSynthesis?.tensions) renderTensions(currentSynthesis.tensions);
+    if (currentMathResult) renderDiverseTensions(currentMathResult);
   }
   stageUrlSync();
   updatePresentHud();
