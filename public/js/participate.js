@@ -68,6 +68,7 @@ function writeLocalVotes(key, value) {
 
 const localVotes = readLocalVotes(votesStorageKey);
 let liveStatementMap = new Map();
+let currentLiveSynthesis = null;
 let liveMapRefreshTimer = null;
 let lastLiveMapFetchAt = 0;
 
@@ -93,13 +94,26 @@ function fail(message) {
   show(loadError, true);
 }
 
+function isOlderReadySynthesis(candidate, current) {
+  return Boolean(
+    candidate &&
+      candidate.status === "ready" &&
+      current &&
+      current.status === "ready" &&
+      Number.isFinite(candidate.generatedAt) &&
+      Number.isFinite(current.generatedAt) &&
+      candidate.generatedAt < current.generatedAt,
+  );
+}
+
 async function refreshLiveMap() {
   if (!convId || !liveMapSection) return;
   lastLiveMapFetchAt = Date.now();
+  const fetchOptions = { cache: "no-store" };
   const [resultsRes, statementsRes, synthesisRes] = await Promise.allSettled([
-    api(`/api/conversations/${convId}/results`),
-    api(`/api/conversations/${convId}/statements-public`),
-    api(`/api/conversations/${convId}/synthesis?lang=${encodeURIComponent(lang)}`),
+    api(`/api/conversations/${convId}/results`, fetchOptions),
+    api(`/api/conversations/${convId}/statements-public`, fetchOptions),
+    api(`/api/conversations/${convId}/synthesis?lang=${encodeURIComponent(lang)}`, fetchOptions),
   ]);
   if (statementsRes.status === "fulfilled" && Array.isArray(statementsRes.value?.statements)) {
     liveStatementMap = new Map(statementsRes.value.statements.map((s) => [s.sid, s]));
@@ -114,7 +128,10 @@ async function refreshLiveMap() {
     liveMap.setData(result, projectedYou);
   }
   if (synthesisRes.status === "fulfilled" && synthesisRes.value) {
-    liveMap.setSynthesis(synthesisRes.value);
+    if (!isOlderReadySynthesis(synthesisRes.value, currentLiveSynthesis)) {
+      currentLiveSynthesis = synthesisRes.value;
+      liveMap.setSynthesis(synthesisRes.value);
+    }
   }
 }
 
@@ -129,7 +146,7 @@ function scheduleLiveMapRefresh() {
 }
 
 async function loadInfo() {
-  const info = await api(`/api/conversations/${convId}`);
+  const info = await api(`/api/conversations/${convId}`, { cache: "no-store" });
   titleNode.textContent = info.title;
   descNode.textContent = info.description;
   document.title = `${info.title} — Pocket Polis`;

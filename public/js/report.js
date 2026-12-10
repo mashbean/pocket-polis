@@ -181,6 +181,18 @@ function isPendingOrRefreshing(res) {
   return Boolean(res && (res.status === "pending" || res.refreshPending === true));
 }
 
+function isOlderReadySynthesis(candidate, current) {
+  return Boolean(
+    candidate &&
+      candidate.status === "ready" &&
+      current &&
+      current.status === "ready" &&
+      Number.isFinite(candidate.generatedAt) &&
+      Number.isFinite(current.generatedAt) &&
+      candidate.generatedAt < current.generatedAt,
+  );
+}
+
 /**
  * 套用新的綜整結果：先把主題篩選對齊新主題集（主題若已不存在就清除），
  * 再渲染綜整區與陳述列表，讓主題卡片與篩選後的列表永遠出自同一份綜整。
@@ -201,8 +213,19 @@ function schedulePendingPoll() {
     pendingPollTimer = null;
     if (document.hidden) return;
     try {
-      const res = await api(`/api/conversations/${convId}/synthesis?lang=${lang}`);
+      const res = await api(`/api/conversations/${convId}/synthesis?lang=${encodeURIComponent(lang)}`, {
+        cache: "no-store",
+      });
       if (res) {
+        if (isOlderReadySynthesis(res, currentSynthesis)) {
+          if (isPendingOrRefreshing(currentSynthesis)) {
+            pollIntervalMs = Math.min(15000, Math.round(pollIntervalMs * 1.5));
+            schedulePendingPoll();
+          } else {
+            pollIntervalMs = 2000;
+          }
+          return;
+        }
         // 輪詢可能取回不同 mathRevision 的已完成綜整（例如投票／陳述在佇列任務期間變更）：
         // 若為非 stale 的 ready 且 revision 與當前結果不一致，直接重整結果與陳述，避免用舊列表渲染新引用
         if (res.status === "ready" && !res.isStale && res.mathRevision !== currentMathResult?.computedAt) {
@@ -1045,14 +1068,17 @@ function renderStatements(result) {
 }
 
 async function loadStatementTexts(fetchOptions = {}) {
-  const data = await api(`/api/conversations/${convId}/statements-public`, fetchOptions);
+  const data = await api(`/api/conversations/${convId}/statements-public`, {
+    cache: "no-store",
+    ...fetchOptions,
+  });
   statementIndex = new Map(data.statements.map((s) => [s.sid, s]));
 }
 
 async function refresh(options = {}) {
   const fetchOptions = options.force
     ? { cache: "no-store", headers: { "Cache-Control": "no-cache" } }
-    : {};
+    : { cache: "no-store" };
 
   if (!infoLoaded) {
     const info = await api(`/api/conversations/${convId}`, fetchOptions);
@@ -1079,7 +1105,7 @@ async function refresh(options = {}) {
   // /r/ 是共享視圖：不帶 pid、不做本地投影，確保每位閱覽者都讀到同一份公開 /results 載荷。
   const [resultsRes, synthesisRes] = await Promise.allSettled([
     api(`/api/conversations/${convId}/results`, fetchOptions),
-    api(`/api/conversations/${convId}/synthesis?lang=${lang}`, fetchOptions),
+    api(`/api/conversations/${convId}/synthesis?lang=${encodeURIComponent(lang)}`, fetchOptions),
   ]);
 
   if (resultsRes.status === "rejected") {
@@ -1102,7 +1128,11 @@ async function refresh(options = {}) {
 
   // applySynthesis 會在對齊主題篩選後渲染陳述列表；不在此先渲染，避免列表用舊綜整、卡片用新綜整
   if (synthesisRes.status === "fulfilled" && synthesisRes.value) {
-    applySynthesis(synthesisRes.value, result);
+    if (isOlderReadySynthesis(synthesisRes.value, currentSynthesis)) {
+      applySynthesis(currentSynthesis, result);
+    } else {
+      applySynthesis(synthesisRes.value, result);
+    }
   } else {
     applySynthesis({ status: "unavailable" }, result);
   }

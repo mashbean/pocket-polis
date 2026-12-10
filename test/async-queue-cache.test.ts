@@ -583,6 +583,56 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     });
   });
 
+  it("protects SENSEMAKING_QUEUE.send on GET /synthesis with ctx.waitUntil so client aborts cannot orphan pending jobs", async () => {
+    const ctx = {
+      storage: {
+        sql: new MockSqlStorage(),
+        transactionSync: (fn: () => void) => fn(),
+      },
+    } as any;
+    const conv = new Conversation(ctx, {} as any);
+    ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+      "settings",
+      JSON.stringify({ title: "標題", description: "說明", autoApprove: true }),
+    );
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "waituntl01");
+    vi.spyOn(conv as any, "getResults").mockResolvedValue({
+      result: { computedAt: 42, nParticipantsClustered: 10, groups: [{}, {}], nParticipantsTotal: 10, nVotes: 50 },
+      you: null,
+    });
+    vi.spyOn(conv, "publicStatements").mockResolvedValue({
+      statements: [{ sid: 1, text: "s1" }, { sid: 2, text: "s2" }, { sid: 3, text: "s3" }],
+    });
+    vi.spyOn(conv, "isConversation").mockResolvedValue(true);
+
+    let sendResolved = false;
+    const send = vi.fn(async () => {
+      await Promise.resolve();
+      sendResolved = true;
+    });
+    const waitUntilPromises: Array<Promise<unknown>> = [];
+    const execCtx = {
+      waitUntil: vi.fn((p: Promise<unknown>) => {
+        waitUntilPromises.push(p);
+      }),
+    } as any;
+    const env = {
+      CONVERSATION: { getByName: vi.fn().mockReturnValue(conv) },
+      SENSEMAKING_QUEUE: { send },
+    } as any;
+
+    const req = new Request("https://example.com/api/conversations/waituntl01/synthesis", {
+      headers: { "Cache-Control": "no-cache" },
+    });
+    const res = await worker.fetch(req, env, execCtx);
+    expect(res.status).toBe(200);
+    expect(execCtx.waitUntil).toHaveBeenCalledTimes(1);
+    await Promise.all(waitUntilPromises);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sendResolved).toBe(true);
+  });
+
   it("meta revision 未變但 math.result.computedAt 改變時（滿 24h）能正確判定 stale 並觸發 enqueue", async () => {
     const ctx = {
       storage: {
@@ -1506,10 +1556,10 @@ describe("Workers Cache 策略與標頭排除矩陣", () => {
 
     const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
 
-    // 1. 公開 Info -> 觸發快取 match & put
+    // 1. 公開 Info -> 觸發快取 match & put（瀏覽器 max-age=0，邊緣 s-maxage=10）
     const infoReq = new Request("https://example.com/api/conversations/testconv01");
     const infoRes = await worker.fetch(infoReq, envMock, ctx);
-    expect(infoRes.headers.get("Cache-Control")).toContain("max-age=10");
+    expect(infoRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=10");
     expect(cacheMatchSpy).toHaveBeenCalled();
     expect(cachePutSpy).toHaveBeenCalled();
 
@@ -1519,7 +1569,7 @@ describe("Workers Cache 策略與標頭排除矩陣", () => {
     // 2. /synthesis 帶有任意 query 參數 (例如 ?lang=en&ref=share) -> 快取 key 移除所有 query
     const synthReq = new Request("https://example.com/api/conversations/testconv01/synthesis?lang=en&ref=share");
     const synthRes = await worker.fetch(synthReq, envMock, ctx);
-    expect(synthRes.headers.get("Cache-Control")).toContain("max-age=300");
+    expect(synthRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=300");
 
     const matchedReq = cacheMatchSpy.mock.calls[0][0] as Request;
     expect(matchedReq.url).toBe("https://example.com/api/conversations/testconv01/synthesis");
@@ -1691,6 +1741,166 @@ describe("Workers Cache 策略與標頭排除矩陣", () => {
       expect(cacheMatchSpy).not.toHaveBeenCalled();
       expect(cachePutSpy).not.toHaveBeenCalled();
       expect(stubMock.publicInfo).toHaveBeenCalled();
+    }
+  });
+
+  it("即時審議公開 JSON 端點回傳 max-age=0 + s-maxage=N（無 SWR）並仍寫入邊緣快取", async () => {
+    let synthPayload: Record<string, unknown> = { status: "ready", isStale: false, generatedAt: 1000 };
+    const stubMock = {
+      isConversation: vi.fn().mockResolvedValue(true),
+      publicInfo: vi.fn().mockResolvedValue({ id: "testconv01", title: "Title" }),
+      publicStatements: vi.fn().mockResolvedValue({ statements: [] }),
+      getResults: vi.fn().mockResolvedValue({ result: { nParticipantsClustered: 5 } }),
+      checkOrStartSynthesis: vi.fn().mockImplementation(async () => ({ response: synthPayload })),
+    };
+    const envMock = {
+      CONVERSATION: { getByName: vi.fn().mockReturnValue(stubMock) },
+    } as any;
+    const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
+
+    const checks: Array<{ path: string; expected: string; setup?: () => void }> = [
+      { path: "/api/conversations/testconv01", expected: "public, max-age=0, s-maxage=10" },
+      { path: "/api/conversations/testconv01/statements-public", expected: "public, max-age=0, s-maxage=30" },
+      { path: "/api/conversations/testconv01/results", expected: "public, max-age=0, s-maxage=15" },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=300",
+        setup: () => {
+          synthPayload = { status: "ready", isStale: false, generatedAt: 1000 };
+        },
+      },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=3",
+        setup: () => {
+          synthPayload = { status: "ready", isStale: true, refreshPending: true, generatedAt: 1000 };
+        },
+      },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=3",
+        setup: () => {
+          synthPayload = { status: "pending" };
+        },
+      },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=60",
+        setup: () => {
+          synthPayload = { status: "insufficient", reason: "Not enough votes" };
+        },
+      },
+    ];
+
+    for (const c of checks) {
+      c.setup?.();
+      cacheMatchSpy.mockClear();
+      cachePutSpy.mockClear();
+      const res = await worker.fetch(new Request(`https://example.com${c.path}`), envMock, ctx);
+      expect(res.status).toBe(200);
+      const cc = res.headers.get("Cache-Control");
+      expect(cc).toBe(c.expected);
+      expect(cc).not.toContain("stale-while-revalidate");
+      expect(cacheMatchSpy).toHaveBeenCalledTimes(1);
+      expect(cachePutSpy).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("邊緣快取 HIT 還原原始 Cache-Control（抵抗 Cloudflare zone 預設 4 小時 max-age=14400 覆寫）且不外洩內部標頭", async () => {
+    const stubMock = {
+      isConversation: vi.fn().mockResolvedValue(true),
+      getResults: vi.fn().mockResolvedValue({ result: { nParticipantsClustered: 12 } }),
+    };
+    const envMock = {
+      CONVERSATION: { getByName: vi.fn().mockReturnValue(stubMock) },
+    } as any;
+    const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
+
+    const missRes = await worker.fetch(new Request("https://example.com/api/conversations/testconv01/results"), envMock, ctx);
+    expect(missRes.status).toBe(200);
+    expect(missRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=15");
+    expect(missRes.headers.get("X-Pocket-Polis-CC")).toBeNull();
+    expect(cachePutSpy).toHaveBeenCalledTimes(1);
+
+    const storedCopy = cachePutSpy.mock.calls[0][1] as Response;
+    expect(storedCopy.headers.get("X-Pocket-Polis-CC")).toBe("public, max-age=0, s-maxage=15");
+
+    const cfInflatedHit = new Response(await storedCopy.text(), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=14400, s-maxage=15",
+        "CF-Cache-Status": "HIT",
+        Age: "4",
+        "X-Pocket-Polis-CC": storedCopy.headers.get("X-Pocket-Polis-CC")!,
+      },
+    });
+    cacheMatchSpy.mockResolvedValueOnce(cfInflatedHit);
+
+    const hitRes = await worker.fetch(new Request("https://example.com/api/conversations/testconv01/results"), envMock, ctx);
+    expect(hitRes.status).toBe(200);
+    expect(hitRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=15");
+    expect(hitRes.headers.get("X-Pocket-Polis-CC")).toBeNull();
+    expect(hitRes.headers.get("CF-Cache-Status")).toBe("HIT");
+    expect(hitRes.headers.get("Age")).toBe("4");
+    expect(stubMock.getResults).toHaveBeenCalledTimes(1);
+
+    const legacyInflatedHit = new Response(JSON.stringify({ result: { nParticipantsClustered: 12 } }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=14400, s-maxage=300",
+        "CF-Cache-Status": "HIT",
+      },
+    });
+    cacheMatchSpy.mockResolvedValueOnce(legacyInflatedHit);
+
+    const legacyHitRes = await worker.fetch(new Request("https://example.com/api/conversations/testconv01/synthesis"), envMock, ctx);
+    expect(legacyHitRes.status).toBe(200);
+    expect(legacyHitRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=300");
+  });
+
+  it("大小寫混合的頁面路徑一律 301 轉址至小寫正則路徑（保留查詢字串、管理頁 no-store、非頁面路由維持 404/405）", async () => {
+    const envMock = {
+      CONVERSATION: { getByName: vi.fn() },
+      ASSETS: { fetch: vi.fn() },
+    } as any;
+    const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
+
+    const cases: Array<{ url: string; method?: string; location: string; cacheControl: string }> = [
+      { url: "https://example.com/C/MMJAN4NHOG", location: "/c/mmjan4nhog", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/c/MMJAN4NHOG?lang=zh-TW", location: "/c/mmjan4nhog?lang=zh-TW", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/R/MMJAN4NHOG?present=1", location: "/r/mmjan4nhog?present=1", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/A/MMJAN4NHOG", location: "/a/mmjan4nhog", cacheControl: "no-store, no-cache, must-revalidate" },
+      { url: "https://example.com/EN", location: "/en", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/EXPLORE", location: "/explore", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/GUIDE", location: "/guide", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/EN/GUIDE", location: "/en/guide", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/C/MMJAN4NHOG", method: "HEAD", location: "/c/mmjan4nhog", cacheControl: "public, max-age=300" },
+    ];
+
+    for (const tc of cases) {
+      const res = await worker.fetch(new Request(tc.url, { method: tc.method ?? "GET" }), envMock, ctx);
+      expect(res.status).toBe(301);
+      expect(res.headers.get("Location")).toBe(tc.location);
+      expect(res.headers.get("Cache-Control")).toBe(tc.cacheControl);
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    }
+
+    expect(envMock.ASSETS.fetch).not.toHaveBeenCalled();
+    expect(envMock.CONVERSATION.getByName).not.toHaveBeenCalled();
+
+    const postUpper = await worker.fetch(new Request("https://example.com/C/MMJAN4NHOG", { method: "POST" }), envMock, ctx);
+    expect(postUpper.status).toBe(405);
+
+    for (const badUrl of [
+      "https://example.com/C/INVALID",
+      "https://example.com/WP-CONFIG.PHP",
+      "https://example.com/api/conversations/MMJAN4NHOG",
+    ]) {
+      const res = await worker.fetch(new Request(badUrl), envMock, ctx);
+      expect(res.status).toBe(404);
     }
   });
 });

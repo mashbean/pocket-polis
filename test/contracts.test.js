@@ -740,4 +740,21 @@ describe("即時互動意見地圖與本地投影（#live-map-section / opinion-
       expect(STRINGS[key][1].length).toBeGreaterThan(0);
     }
   });
+
+  it("即時輪詢端點與結果頁重整繞過瀏覽器快取並具單調 generatedAt 防回退", () => {
+    const participateJs = read("public/js/participate.js");
+    const reportJs = read("public/js/report.js");
+
+    expect(participateJs).toContain("function isOlderReadySynthesis(");
+    expect(participateJs).toContain("isOlderReadySynthesis(synthesisRes.value, currentLiveSynthesis)");
+    expect(participateJs).toMatch(/function refreshLiveMap\(\)[\s\S]*?const fetchOptions = \{ cache: "no-store" \};/);
+    expect(participateJs).toMatch(/api\(`\/api\/conversations\/\$\{convId\}`, \{ cache: "no-store" \}\)/);
+
+    expect(reportJs).toContain("function isOlderReadySynthesis(");
+    expect(reportJs).toContain("isOlderReadySynthesis(res, currentSynthesis)");
+    expect(reportJs).toContain("isOlderReadySynthesis(synthesisRes.value, currentSynthesis)");
+    expect(reportJs).toMatch(/function schedulePendingPoll\(\)[\s\S]*?\/synthesis\?lang=\$\{encodeURIComponent\(lang\)\}`[\s\S]*?cache:\s*"no-store"/);
+    expect(reportJs).toMatch(/function loadStatementTexts\(fetchOptions = \{\}\)[\s\S]*?\{\s*cache:\s*"no-store",\s*\.\.\.fetchOptions,?\s*\}/);
+    expect(reportJs).toMatch(/function refresh\(options = \{\}\)[\s\S]*?:\s*\{\s*cache:\s*"no-store"\s*\};/);
+  });
 });
