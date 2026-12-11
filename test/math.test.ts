@@ -170,6 +170,31 @@ describe("computeMath 整條管線", () => {
     for (const c of publicResult.consensus.agree) expect(c.sid).toBe(9);
   });
 
+  it("G01-F1 consensus coverage floor excludes a statement seen by only 5 of 205 participants", () => {
+    const votes: VoteRow[] = [];
+    const vote = (pid: string, sid: number, value: VoteValue) => votes.push({ pid, sid, value });
+    for (let i = 0; i < 100; i++) {
+      for (const sid of Array.from({ length: 19 }, (_, j) => j + 1)) vote(`a${i}`, sid, 1);
+      vote(`a${i}`, 20, 1);
+      for (const sid of Array.from({ length: 19 }, (_, j) => j + 1)) vote(`b${i}`, sid, -1);
+      vote(`b${i}`, 20, 1);
+    }
+    for (let i = 0; i < 5; i++) {
+      vote(`atk${i}`, 21, 1);
+      for (let sid = 1; sid <= 6; sid++) vote(`atk${i}`, sid, 1);
+    }
+    const { publicResult } = computeMath({
+      conversationId: "g01-f1-consensus-floor",
+      votes,
+      statementIds: Array.from({ length: 21 }, (_, j) => j + 1),
+      computedAt: 1000,
+    });
+    expect(publicResult.nParticipantsClustered).toBe(205);
+    const agreeSids = publicResult.consensus.agree.map((c) => c.sid);
+    expect(agreeSids).not.toContain(21);
+    expect(agreeSids).toContain(20);
+  });
+
   it("同輸入重算結果一致（決定性）", () => {
     const votes: VoteRow[] = [];
     for (let i = 0; i < 10; i++) {
@@ -272,5 +297,129 @@ describe("privacySafeMathResult（k-匿名）", () => {
       const residual = s.seen - cells.reduce((a, c) => a + c.seen, 0);
       expect(residual === 0 || residual >= k || cells.length === 0).toBe(true);
     }
+  });
+
+  it("X03-F3 / G01-F3: suppressed group votes not recoverable from bridging/consensus; residual 1..k-1 uses totals", () => {
+    const cellA = { sid: 1, agrees: 4, disagrees: 1, passes: 0, seen: 5 };
+    const cellB = { sid: 1, agrees: 3, disagrees: 2, passes: 0, seen: 5 };
+    const cellSmall = { sid: 1, agrees: 2, disagrees: 0, passes: 0, seen: 2 };
+    const repAgrees = cellA.agrees + cellB.agrees;
+    const repDisagrees = cellA.disagrees + cellB.disagrees;
+    const result: any = {
+      computedAt: 1,
+      k: 3,
+      nParticipantsClustered: 12,
+      nParticipantsTotal: 14,
+      nVotes: 14,
+      nStatements: 1,
+      inclusionThreshold: 1,
+      silhouette: null,
+      points: [],
+      statementStats: [{ sid: 1, agrees: 10, disagrees: 4, passes: 0, seen: 14 }],
+      bridging: {
+        method: "matrix-factorization-1d",
+        nParticipants: 12,
+        minSeen: 3,
+        iterations: 20,
+        statements: [{ sid: 1, score: 0.42, polarity: 0.1, seen: 12, agrees: 9, disagrees: 3 }],
+      },
+      consensus: {
+        agree: [
+          {
+            sid: 1,
+            direction: "agree",
+            prob: 10 / 14,
+            probTest: 1.48,
+            metric: (5 / 7) * (4 / 7) * (3 / 4),
+            minGroupProb: 4 / 7,
+          },
+        ],
+        disagree: [],
+      },
+      groups: [
+        { id: 0, label: "A", size: 5, center: [0, 0], representative: [], statementStats: [cellA] },
+        { id: 1, label: "B", size: 5, center: [0, 0], representative: [], statementStats: [cellB] },
+        { id: 2, label: "C", size: 2, center: [0, 0], representative: [], statementStats: [cellSmall] },
+      ],
+    };
+    const safe = privacySafeMathResult(result);
+    expect(safe.groups[0]!.statementStats).toEqual([cellA]);
+    expect(safe.groups[1]!.statementStats).toEqual([cellB]);
+    expect(safe.groups[2]!.statsRedacted).toBe(true);
+
+    // Bridging uses already-public totals
+    const b = safe.bridging?.statements.find((s) => s.sid === 1);
+    expect(b).toBeDefined();
+    expect(b!.agrees).toBe(10);
+    expect(b!.disagrees).toBe(4);
+    expect(b!.seen).toBe(14);
+    expect(b!.agrees - repAgrees).not.toBe(2);
+    expect(b!.disagrees - repDisagrees).not.toBe(0);
+
+    // Consensus recomputes metric over reportable groups, and uses totals for prob/probTest since unclustered residual is 2 (< k)
+    const cons = safe.consensus.agree.find((c) => c.sid === 1);
+    expect(cons).toBeDefined();
+    expect(cons!.metric).toBeCloseTo((5 / 7) * (4 / 7));
+    expect(cons!.prob).toBeCloseTo(11 / 16);
+    expect(cons!.probTest).toBeCloseTo(propTest(10, 14));
+    expect(cons!.minGroupProb).toBeCloseTo(4 / 7);
+
+    // Without suppressed group: bridging still uses totals; consensus unchanged when unclustered residual >= k (residual = 4)
+    const noSmall: any = { ...result, nParticipantsClustered: 10, groups: [result.groups[0], result.groups[1]] };
+    const safe2 = privacySafeMathResult(noSmall);
+    expect(safe2.bridging).toEqual({
+      ...noSmall.bridging,
+      statements: [{ ...noSmall.bridging.statements[0], seen: 14, agrees: 10, disagrees: 4 }],
+    });
+    expect(safe2.consensus).toEqual(noSmall.consensus);
+  });
+
+  it("G01-F3: unclustered residual 1..k-1 uses totals for consensus prob/probTest while residual >= k keeps clustered stats", () => {
+    const buildVotes = (extra: { pid: string; sid: number; value: VoteValue }[]) => {
+      const votes: VoteRow[] = [];
+      const vote = (pid: string, sid: number, value: VoteValue) => votes.push({ pid, sid, value });
+      for (let i = 0; i < 10; i++) {
+        for (let s = 1; s <= 4; s++) vote(`a${i}`, s, 1);
+        for (let s = 5; s <= 8; s++) vote(`a${i}`, s, -1);
+        vote(`a${i}`, 9, 1);
+        vote(`a${i}`, 10, 1);
+      }
+      for (let i = 0; i < 10; i++) {
+        for (let s = 1; s <= 4; s++) vote(`b${i}`, s, -1);
+        for (let s = 5; s <= 8; s++) vote(`b${i}`, s, 1);
+        vote(`b${i}`, 9, 1);
+        vote(`b${i}`, 10, 1);
+      }
+      for (const e of extra) vote(e.pid, e.sid, e.value);
+      return votes;
+    };
+    const run = (extra: { pid: string; sid: number; value: VoteValue }[]) =>
+      computeMath({
+        conversationId: "g01f3conv",
+        votes: buildVotes(extra),
+        statementIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        computedAt: 1000,
+      }).publicResult;
+
+    const raw1 = run([{ pid: "u1", sid: 9, value: 1 }]);
+    const safe1 = privacySafeMathResult(raw1);
+    const total9 = raw1.statementStats.find((s) => s.sid === 9)!;
+    const safe9 = safe1.consensus.agree.find((c) => c.sid === 9)!;
+    expect(safe9.prob).toBeCloseTo((total9.agrees + 1) / (total9.seen + 2));
+    expect(safe9.probTest).toBeCloseTo(propTest(total9.agrees, total9.seen));
+
+    const safe10 = safe1.consensus.agree.find((c) => c.sid === 10)!;
+    const raw10 = raw1.consensus.agree.find((c) => c.sid === 10)!;
+    expect(safe10.prob).toBe(raw10.prob);
+
+    const raw3 = run([
+      { pid: "u1", sid: 9, value: 1 },
+      { pid: "u2", sid: 9, value: -1 },
+      { pid: "u3", sid: 9, value: 1 },
+    ]);
+    const safe3 = privacySafeMathResult(raw3);
+    expect(safe3.consensus.agree.find((c) => c.sid === 9)!.prob).toBe(
+      raw3.consensus.agree.find((c) => c.sid === 9)!.prob,
+    );
   });
 });

@@ -1,9 +1,9 @@
 import type { Conversation, ConversationSettings } from "./conversation";
 import type { VoteValue } from "./math/types";
 import { createMcpHandler } from "agents/mcp/server";
-import { invalidateConversationPublicCache } from "./cache";
 import { createPocketPolisMcpServer, isGlobalMcpAdmin } from "./mcp";
 import {
+  canonicalizeClientIp,
   createConversationFromInput,
   directoryCacheKeySuffix,
   listPublicConversations,
@@ -11,6 +11,11 @@ import {
   randomId,
   sha256Hex,
 } from "./service";
+import {
+  checkIsolateRateLimit,
+  invalidateConversationPublicCache,
+  resetIsolateRateLimits,
+} from "./cache";
 
 export { Conversation } from "./conversation";
 export { NeuronCoordinator } from "./neuron-coordinator";
@@ -18,6 +23,42 @@ export { NeuronCoordinator } from "./neuron-coordinator";
 const CONVERSATION_ID_PATTERN = /^[a-z0-9]{10}$/;
 const PID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_MCP_BODY_BYTES = 256 * 1024;
+const MAX_MCP_BATCH_SIZE = 20;
+const DEFAULT_MCP_RATE_LIMIT_PER_IP = 120;
+const DEFAULT_MCP_RATE_WINDOW_MS = 60_000;
+const DEFAULT_EXPORT_RATE_LIMIT_PER_IP = 12;
+const DEFAULT_EXPORT_RATE_WINDOW_MS = 60_000;
+const DEFAULT_PERSONAL_RESULTS_RATE_LIMIT_PER_IP = 60;
+const DEFAULT_PERSONAL_RESULTS_RATE_WINDOW_MS = 60_000;
+
+function isolateRateLimitResponse(
+  request: Request,
+  options: {
+    keyPrefix: string;
+    limit: number;
+    windowMs: number;
+    now: number;
+  },
+): Response | null {
+  const rawIp = request.headers.get("CF-Connecting-IP")?.trim() || "anon";
+  const clientIp = canonicalizeClientIp(rawIp);
+  const rl = checkIsolateRateLimit(
+    `${options.keyPrefix}:${clientIp}`,
+    options.limit,
+    options.windowMs,
+    options.now,
+  );
+  if (rl.allowed) return null;
+  return json(
+    { error: "too many requests, please slow down", code: "rate_limited" },
+    429,
+    {
+      "Retry-After": String(rl.retryAfterSec),
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+    },
+  );
+}
 
 export interface SensemakingQueueMessage {
   conversationId: string;
@@ -74,10 +115,17 @@ async function handleFetchWithCache(
   // 嚴格白名單與排除清單：
   // 1. 僅允許公開 GET 請求
   // 2. 排除含有 Authorization 標頭
-  // 3. 排除含有 pid 個性化識別參數
+  // 3. 僅在實際使用個人化 pid 的 /results 或 /next 上於 valid pid 時略過快取
   // 4. 僅允許明確定義之公開頁面與 GET API 端點
   const hasAuth = request.headers.has("Authorization");
-  const hasPid = url.searchParams.has("pid");
+  const pidParam = url.searchParams.get("pid");
+  const pidPersonalizesRoute = /^\/api\/conversations\/[a-z0-9]{10}\/(results|next)$/.test(
+    url.pathname,
+  );
+  const hasPid =
+    pidPersonalizesRoute &&
+    pidParam !== null &&
+    PID_PATTERN.test(pidParam.trim().toLowerCase());
   const reqCc = (request.headers.get("Cache-Control") || "").toLowerCase();
   const hasBypassHeader =
     reqCc.includes("no-cache") || reqCc.includes("no-store") || reqCc.includes("max-age=0");
@@ -132,10 +180,75 @@ async function handleRequest(
   try {
     if (url.pathname === "/mcp") {
       const globalAdmin = isGlobalMcpAdmin(request, env);
+      let mcpRequest = request;
+      let mcpMessageCount = 1;
+
+      if (request.method === "POST") {
+        let rawBody = "";
+        try {
+          rawBody = await request.text();
+        } catch {
+          return jsonError("invalid request body", 400);
+        }
+        if (new TextEncoder().encode(rawBody).byteLength > MAX_MCP_BODY_BYTES) {
+          return jsonError("payload too large", 413);
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          return jsonError("invalid json-rpc payload", 400);
+        }
+        const isPlainObj = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
+        if (!isPlainObj && !Array.isArray(parsed)) {
+          return jsonError("invalid json-rpc payload", 400);
+        }
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0 || parsed.length > MAX_MCP_BATCH_SIZE) {
+            return jsonError("invalid json-rpc batch size", 400);
+          }
+          mcpMessageCount = parsed.length;
+        }
+        mcpRequest = new Request(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: rawBody,
+        });
+      }
+
+      if (!globalAdmin) {
+        const rawIp = request.headers.get("CF-Connecting-IP")?.trim() || "anon";
+        const clientIp = canonicalizeClientIp(rawIp);
+        const now = Date.now();
+        let limitedRetryAfterSec = 0;
+        for (let i = 0; i < mcpMessageCount; i++) {
+          const rl = checkIsolateRateLimit(
+            `mcp:${clientIp}`,
+            DEFAULT_MCP_RATE_LIMIT_PER_IP,
+            DEFAULT_MCP_RATE_WINDOW_MS,
+            now,
+          );
+          if (!rl.allowed) {
+            limitedRetryAfterSec = rl.retryAfterSec;
+            break;
+          }
+        }
+        if (limitedRetryAfterSec > 0) {
+          return json(
+            { error: "too many requests, please slow down", code: "rate_limited" },
+            429,
+            {
+              "Retry-After": String(limitedRetryAfterSec),
+              "Cache-Control": "no-store, no-cache, must-revalidate",
+            },
+          );
+        }
+      }
+
       return createMcpHandler(
         () => createPocketPolisMcpServer(env, { globalAdmin, origin: url.origin }),
         { route: "/mcp", legacy: "stateless" },
-      )(request, env, ctx);
+      )(mcpRequest, env, ctx);
     }
 
     if (!url.pathname.startsWith("/api/")) {
@@ -361,6 +474,15 @@ async function handleConversationApi(
 
   if (subPath === "/results" && request.method === "GET") {
     const pidParam = url.searchParams.get("pid");
+    if (pidParam) {
+      const resultsLimited = isolateRateLimitResponse(request, {
+        keyPrefix: "results",
+        limit: DEFAULT_PERSONAL_RESULTS_RATE_LIMIT_PER_IP,
+        windowMs: DEFAULT_PERSONAL_RESULTS_RATE_WINDOW_MS,
+        now,
+      });
+      if (resultsLimited) return resultsLimited;
+    }
     const pid = pidParam ? requirePid(pidParam) : null;
     const results = await stub.getResults(pid, now);
     if (!results) return jsonError("not found", 404);
@@ -420,6 +542,16 @@ async function handleConversationApi(
     }
 
     return json(response, 200, { "Cache-Control": cacheControl });
+  }
+
+  if (subPath.startsWith("/export/") && request.method === "GET") {
+    const exportLimited = isolateRateLimitResponse(request, {
+      keyPrefix: "export",
+      limit: DEFAULT_EXPORT_RATE_LIMIT_PER_IP,
+      windowMs: DEFAULT_EXPORT_RATE_WINDOW_MS,
+      now,
+    });
+    if (exportLimited) return exportLimited;
   }
 
   // pol.is 相容的 comments.csv（Sensemaker 等工具可直接讀取）
@@ -584,4 +716,8 @@ function publicCacheKeyUrl(url: URL): string | null {
   }
   return null;
 }
-export const _internal = { randomId, sha256Hex };
+export const _internal = {
+  randomId,
+  sha256Hex,
+  resetEdgeSecurityState: () => resetIsolateRateLimits(),
+};

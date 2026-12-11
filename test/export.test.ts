@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   csvEscape,
+  csvNeutralizeText,
   csvQuote,
   formatCommentsCsv,
   moderatedFlag,
@@ -81,5 +82,21 @@ describe("polis comments.csv", () => {
     expect(csvEscape("a,b")).toBe('"a,b"');
     expect(csvEscape('say "hi"')).toBe('"say ""hi"""');
     expect(csvEscape("line\nbreak")).toBe('"line\nbreak"');
+  });
+
+  it("L10-F5 / CSV formula neutralization: prefixes triggers even behind whitespace or invisible/tag/bidi chars and strips bidi/control", () => {
+    expect(csvNeutralizeText("=1+1")).toBe("'=1+1");
+    expect(csvNeutralizeText("+cmd")).toBe("'+cmd");
+    expect(csvNeutralizeText("-2+3")).toBe("'-2+3");
+    expect(csvNeutralizeText("@SUM(1,2)")).toBe("'@SUM(1,2)");
+    expect(csvNeutralizeText("\t=1")).toBe("'\t=1");
+    expect(csvNeutralizeText(" \u200B=1+1")).toBe("' \u200B=1+1");
+    expect(csvNeutralizeText("\u{E0001}=1+1")).toBe("'\u{E0001}=1+1");
+    expect(csvNeutralizeText("\u{E0100}=1+1")).toBe("'\u{E0100}=1+1");
+    expect(csvNeutralizeText("\u2063＝1+1")).toBe("'\u2063＝1+1");
+    expect(csvQuote("\u202E=HYPERLINK(\"https://evil.test\")\u0007")).toBe(
+      `"'=HYPERLINK(""https://evil.test"")"`,
+    );
+    expect(csvEscape("正常中文＝沒有在開頭")).toBe("正常中文＝沒有在開頭");
   });
 });
