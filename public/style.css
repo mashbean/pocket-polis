@@ -2968,6 +2968,12 @@ body.present-mode[data-present-theme="dark"] .diverse-stance-row.stance-disagree
   background: color-mix(in srgb, var(--disagree) 14%, var(--surface));
 }
 
+.inspector-stmt-card .inspector-vote-bar {
+  height: 6px;
+  margin-top: 0.4rem;
+  max-width: 100%;
+}
+
 /* 減少動態：置於檔尾並加 !important，確保勝過上方同特異性的 animation 宣告 */
 @media (prefers-reduced-motion: reduce) {
   .map-svg circle.dot,

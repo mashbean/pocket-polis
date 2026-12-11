@@ -878,6 +878,104 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(second?.result.computedAt).toBe(firstComputedAt);
   });
 
+  it("schemaVersion 4 的 mathCache 若 diverseTensions 仍含未分群餘數不安全立場（residual 1..2），首次補算排除後持久化，第二次不重算", async () => {
+    const sqlStorage = new MockSqlStorage();
+    sqlStorage.statements = [
+      { sid: 1, text: "s1", status: "approved" },
+      { sid: 2, text: "s2", status: "approved" },
+      { sid: 3, text: "s3", status: "approved" },
+      { sid: 4, text: "s4", status: "approved" },
+    ];
+    sqlStorage.votes = [];
+    for (let i = 0; i < 6; i++) {
+      const pid = `p${i}`;
+      const half = i < 3;
+      sqlStorage.votes.push(
+        { pid, sid: 1, value: half ? 1 : -1 },
+        { pid, sid: 2, value: half ? -1 : 1 },
+        { pid, sid: 3, value: i % 2 === 0 ? 1 : -1 },
+        { pid, sid: 4, value: 1 },
+      );
+    }
+    // 1 名只投 sid=1 的未分群投票者，使 sid=1 的未分群餘數為 1
+    sqlStorage.votes.push({ pid: "unclustered-1", sid: 1, value: 1 });
+
+    const ctx = {
+      storage: {
+        sql: sqlStorage,
+        transactionSync: (fn: () => void) => fn(),
+      },
+    } as any;
+
+    const conv = new Conversation(ctx, {} as any);
+    const now = 4000000;
+    const prevCache = {
+      schemaVersion: 4,
+      revision: 1,
+      publicResult: {
+        computedAt: now - 1000,
+        nParticipantsTotal: 7,
+        nParticipantsClustered: 6,
+        nVotes: 25,
+        nStatements: 4,
+        inclusionThreshold: 2,
+        k: 2,
+        silhouette: 0.8,
+        points: [],
+        groups: [
+          {
+            id: 0, label: "A", size: 3, center: [1, 0], representative: [],
+            statementStats: [{ sid: 1, agrees: 3, disagrees: 0, passes: 0, seen: 3 }],
+          },
+          {
+            id: 1, label: "B", size: 3, center: [-1, 0], representative: [],
+            statementStats: [{ sid: 1, agrees: 0, disagrees: 3, passes: 0, seen: 3 }],
+          },
+        ],
+        consensus: {
+          agree: [{ sid: 4, direction: "agree", prob: 0.875, probTest: 2.0, metric: 0.64, minGroupProb: 0.8 }],
+          disagree: [],
+        },
+        statementStats: [
+          { sid: 1, agrees: 4, disagrees: 3, passes: 0, seen: 7 },
+        ],
+        diverseTensions: {
+          method: "diverse-bjr-bipolar",
+          targetK: 5,
+          epsilon: 0.55,
+          nParticipants: 6,
+          minSeen: 4,
+          coveredCount: 3,
+          coverageRatio: 0.5,
+          minPairwiseDistance: null,
+          stances: [
+            { sid: 1, direction: "agree", supportCount: 3, supportShare: 0.5, newlyCovered: 3, seen: 6, agrees: 3, disagrees: 3, passes: 0 },
+          ],
+        },
+      },
+      pidPoints: {},
+    };
+
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "conv4divsafe");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "revision", "1");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathCache", JSON.stringify(prevCache));
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathComputedAt", String(now - 1000));
+
+    const first = await conv.getResults(null, now);
+    expect(first).toBeDefined();
+    expect(first?.result.computedAt).toBe(now);
+    const firstSids = (first?.result.diverseTensions?.stances ?? []).map((s) => s.sid);
+    expect(firstSids).not.toContain(1);
+
+    const storedRaw = sqlStorage.exec("SELECT value FROM meta WHERE key = ?", "mathCache").one()?.value;
+    const storedCache = JSON.parse(storedRaw!);
+    const firstComputedAt = storedCache.publicResult.computedAt;
+    expect(firstComputedAt).toBe(now);
+
+    const second = await conv.getResults(null, now + 100);
+    expect(second?.result.computedAt).toBe(firstComputedAt);
+  });
+
   it("確定性 fallback (persistDeterministicReady) 僅在 mathRevision 一致時重用現有 ready 快取，revision 變更時重新生成", async () => {
     const ctx = {
       storage: {

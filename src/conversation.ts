@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { computeMath, privacySafeMathResult } from "./math/pipeline";
+import { computeMath, MIN_GROUP_STATS_SIZE, privacySafeMathResult } from "./math/pipeline";
 import { csvEscape, formatCommentsCsv, formatTttcCsv } from "./export";
 import type { MathResult, OpinionPoint, VoteRow, VoteValue } from "./math/types";
 import {
@@ -616,8 +616,25 @@ export class Conversation extends DurableObject<Env> {
           ...(cache.publicResult.consensus?.disagree ?? []),
         ].some((c) => c.minGroupProb === undefined),
     );
+    const hasUnsafeDiverseStance = Boolean(
+      cache?.publicResult.diverseTensions?.stances.length &&
+        (() => {
+          const totals = new Map(cache.publicResult.statementStats.map((s) => [s.sid, s.seen]));
+          return cache.publicResult.diverseTensions.stances.some((st) => {
+            const totalSeen = totals.get(st.sid);
+            if (totalSeen === undefined) return false;
+            let clusteredSeen = 0;
+            for (const g of cache.publicResult.groups) {
+              const cell = g.statementStats?.find((c) => c.sid === st.sid);
+              if (cell) clusteredSeen += cell.seen;
+            }
+            const residual = totalSeen - clusteredSeen;
+            return residual > 0 && residual < MIN_GROUP_STATS_SIZE;
+          });
+        })(),
+    );
 
-    if (!fresh || missingDiverseTensions || missingConsensusMinGroupProb) {
+    if (!fresh || missingDiverseTensions || missingConsensusMinGroupProb || hasUnsafeDiverseStance) {
       fresh = this.recompute(id, now);
     } else if (stale) {
       const lastAt = Number(this.getMeta("mathComputedAt") ?? "0");

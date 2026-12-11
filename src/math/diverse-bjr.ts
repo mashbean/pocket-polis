@@ -16,6 +16,8 @@ export const DEFAULT_DIVERSE_TENSION_EPS = 0.55;
 export const MIN_CONTESTED_OPPOSITION_RATE = 0.15;
 export const MAX_CANDIDATE_STATEMENTS = 32;
 export const MIN_STANCE_SUPPORT = 3;
+// Stage-2 fallback floor relative to n so a tiny fringe cannot manufacture public tensions (G01-F2).
+export const MIN_STAGE2_SUPPORT_SHARE = 0.01;
 
 export interface DiverseBjrOptions {
   targetK?: number;
@@ -23,6 +25,8 @@ export interface DiverseBjrOptions {
   minOppositionRate?: number;
   maxCandidateStatements?: number;
   minSupport?: number;
+  /** 僅允許從指定 sid 白名單挑選候選（例如預先排除未分群餘數不安全陳述） */
+  allowedSids?: ReadonlySet<number>;
 }
 
 interface CandidateStatement {
@@ -200,8 +204,11 @@ export function diverseBjrTensions(
   }
 
   const minSeen = Math.max(4, Math.min(20, Math.ceil(n * 0.1)));
+  const allowedSids = opts.allowedSids;
   const candidateCols: CandidateStatement[] = [];
   for (let j = 0; j < mCols; j++) {
+    const sid = sids[j]!;
+    if (allowedSids && !allowedSids.has(sid)) continue;
     const s = seen[j]!;
     if (s < minSeen) continue;
     const a = agrees[j]!;
@@ -210,7 +217,7 @@ export function diverseBjrTensions(
     if (oppRate < minOppositionRate) continue;
     candidateCols.push({
       col: j,
-      sid: sids[j]!,
+      sid,
       seen: s,
       agrees: a,
       disagrees: d,
@@ -292,7 +299,7 @@ export function diverseBjrTensions(
       const dist = union === 0 ? 0 : 1 - inter / union;
       distMatrix[i * m + j] = dist;
       distMatrix[j * m + i] = dist;
-      if (dist <= epsilon) {
+      if (dist <= epsilon || si.sid === sj.sid) {
         epsNeighbors[i]!.push(j);
         epsNeighbors[j]!.push(i);
       }
@@ -344,6 +351,7 @@ export function diverseBjrTensions(
 
     if (pick === -1) {
       // Stage 2: 在非 ε-鄰居中最大化新涵蓋人數；若無非鄰居則退回未選集；若零新增則提前結束
+      const stage2MinSupport = Math.max(MIN_STANCE_SUPPORT, Math.ceil(MIN_STAGE2_SUPPORT_SHARE * n));
       let bestS2Elig = -1;
       let bestS2EligNew = -1;
       let bestS2Any = -1;
@@ -351,6 +359,7 @@ export function diverseBjrTensions(
 
       for (let o = 0; o < m; o++) {
         if (selected[o]!) continue;
+        if (stances[o]!.supportCount < stage2MinSupport) continue;
         const newly = andNotPopcount(stances[o]!.bits, covered, words);
         if (bestS2Any === -1 || isBetterStage2(o, newly, bestS2Any, bestS2AnyNew, stances, epsNeighbors)) {
           bestS2Any = o;

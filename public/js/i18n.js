@@ -187,6 +187,8 @@ export const STRINGS = {
     "精選 {count} 則立場 · 涵蓋 {pct}%（{covered}／{total} 人）",
     "{count} stances · covers {pct}% ({covered}/{total} placed)",
   ],
+  "r.stanceAgree": ["同意立場 · {pct}%", "Agree stance · {pct}%"],
+  "r.stanceDisagree": ["不同意立場 · {pct}%", "Disagree stance · {pct}%"],
 
   // 互動意見地圖與即時群組檢視
   "m.liveTitle": ["即時意見地圖", "Live opinion map"],

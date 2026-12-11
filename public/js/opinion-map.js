@@ -672,30 +672,40 @@ export function createOpinionMapController(options) {
     const list = el("div", { class: "inspector-points-list" });
     for (const stance of dt.stances) {
       const stmt = stmtMap.get(stance.sid);
-      const seen = Math.max(1, stance.seen || 1);
-      const dirVotes = stance.direction === "agree" ? stance.agrees : stance.disagrees;
-      const dirPct = Math.round((dirVotes / seen) * 100);
-      const dirWord = stance.direction === "agree" ? t("r.agreeWord") : t("r.disagreeWord");
-      const dirCls = stance.direction === "disagree" ? "stance-disagree" : "stance-agree";
       const globalStat = findGlobalStat(stance.sid) || {
         agrees: stance.agrees,
         disagrees: stance.disagrees,
         passes: stance.passes,
         seen: stance.seen,
       };
+      const seen = Math.max(1, globalStat.seen || 1);
+      const dirVotes = stance.direction === "agree" ? globalStat.agrees : globalStat.disagrees;
+      const dirPct = Math.round((dirVotes / seen) * 100);
+      const dirTagText =
+        stance.direction === "agree"
+          ? tf("r.stanceAgree", "同意立場 · {pct}%", "Agree stance · {pct}%", { pct: formatCount(dirPct) })
+          : tf("r.stanceDisagree", "不同意立場 · {pct}%", "Disagree stance · {pct}%", { pct: formatCount(dirPct) });
+      const dirCls = stance.direction === "disagree" ? "stance-disagree" : "stance-agree";
+      const bar = el("div", { class: "vote-bar inspector-vote-bar" });
+      for (const [cls, n] of [
+        ["agree", globalStat.agrees],
+        ["disagree", globalStat.disagrees],
+        ["pass", globalStat.passes],
+      ]) {
+        const seg = el("div", { class: cls });
+        seg.style.width = `${(n / seen) * 100}%`;
+        bar.append(seg);
+      }
       const item = el("div", { class: `inspector-point-item inspector-stmt-card ${dirCls}` }, [
         el("div", { class: "inspector-stmt-line" }, [
           el("span", { dir: "auto", text: stmt ? stmt.text : `#${stance.sid}` }),
         ]),
         el("div", { class: "statement-meta-row" }, [
-          el("span", { class: `tag ${stance.direction}`, text: `${dirPct}% ${dirWord}` }),
-          el("span", {
-            class: "tally-chip",
-            text: `${formatCount(stance.supportCount)}/${formatCount(dt.nParticipants)}`,
-          }),
+          el("span", { class: `tag ${stance.direction}`, text: dirTagText }),
           onCitationClick ? makeCitationChip(stance.sid) : null,
-          onCitationClick ? makeTallyPill(globalStat) : null,
+          makeTallyPill(globalStat),
         ]),
+        bar,
       ]);
       bindCardClick(item, stance.sid);
       list.append(item);

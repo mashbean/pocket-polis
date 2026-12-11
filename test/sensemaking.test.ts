@@ -6,6 +6,7 @@ import {
   generateDeterministicSensemaking,
   generateSensemaking,
   inferSourceLanguage,
+  normalizeTensionSlotPerspective,
   pickDeterministicTensionPair,
   rankConsensusSids,
   sanitizeText,
@@ -1876,5 +1877,242 @@ describe("dropUnreportableGroups：跨輪換群仍保留合法張力且嚴守 k-
 
     const ranked = rankConsensusSids([6, 3], buckets.groupStatsMap, safe.groups, buckets.consensusMinProbMap);
     expect(ranked).toEqual([3, 6]);
+  });
+
+  it("保留超過 300 字元的張力群體觀點不斷句、sanitizeText 不於英文單字中間切斷，且 zh-TW 提示詞要求使用臺灣華文", async () => {
+    const phrase =
+      "Group A supports an immediate moratorium while also demanding an international oversight body and binding enforcement mechanisms across all member states.";
+    const trimmed = sanitizeText(phrase, 110);
+    expect(trimmed.length).toBeLessThanOrEqual(110);
+    expect(phrase.startsWith(trimmed)).toBe(true);
+    expect(trimmed.endsWith("bind")).toBe(false);
+    expect(sanitizeText("A".repeat(9) + "🤖", 10)).toBe("A".repeat(9));
+    expect(sanitizeText("X".repeat(120), 60)).toBe("X".repeat(60));
+
+    const { mathResult } = createMockMathResult();
+    const statements = Array.from({ length: 9 }, (_, i) => ({
+      sid: i + 1,
+      text: `Statement ${i + 1}`,
+    }));
+    const longPerspectiveA =
+      "Group A strongly favors binding transnational rules and public oversight mechanisms so that frontier systems cannot be deployed without independent verification, public accountability, and democratic safeguards across borders. " +
+      "Participants highlight that voluntary pledges alone have failed to prevent premature commercial rollouts in high-stakes domains worldwide.";
+    const longPerspectiveB =
+      "Group B acknowledges safety risks yet argues that rigid global bans risk halting beneficial scientific and civic applications before institutional alternatives mature. " +
+      "They prefer phased licensing, incident reporting, and targeted capability thresholds that preserve broad international access while protecting shared public interests.";
+    expect(longPerspectiveA.length).toBeGreaterThan(330);
+    expect(longPerspectiveB.length).toBeGreaterThan(330);
+
+    const mockRun = vi
+      .fn()
+      .mockResolvedValueOnce({
+        response: JSON.stringify({
+          topics: [
+            { id: "t1", title: "AI 治理", description: "跨國安全與公共監督規則" },
+            { id: "t2", title: "財政分配", description: "均衡發展與公民資源分配" },
+            { id: "t3", title: "監督審查", description: "公開透明與獨立評估機制" },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        response: JSON.stringify({
+          assignments: statements.map((s, idx) => ({
+            sid: s.sid,
+            primaryTopicId: idx < 4 ? "t1" : idx < 8 ? "t2" : "t3",
+            secondaryTopicId: null,
+          })),
+        }),
+      })
+      .mockResolvedValueOnce({
+        response: JSON.stringify({
+          overview: { summary: "跨群皆支持公共監督，對暫停時程存在張力。", citedStatementIds: [1, 9] },
+          commonGround: {
+            keyPoints: [{ title: "公共監督", description: "需建立獨立審查機制。", direction: "agree", citedStatementIds: [9] }],
+          },
+          groupPortraits: [
+            { groupId: 0, title: "先制管制派", summary: "重視預防原則。", keyStances: [{ sid: 1, summary: "支持聲明一。" }] },
+            { groupId: 1, title: "務實漸進派", summary: "重視分階段驗證。", keyStances: [{ sid: 5, summary: "支持聲明五。" }] },
+          ],
+          tensions: [
+            {
+              groupAId: 0,
+              groupBId: 1,
+              topic: "是否立即暫停",
+              groupAPerspective: longPerspectiveA,
+              groupBPerspective: longPerspectiveB,
+              tensions: "核心分歧在於預防性暫停與分階段授權之間的制度選擇。",
+              bridgingQuestion: "哪些風險門檻可以作為暫停與授權的共同基準？",
+              citedStatementIds: [1],
+            },
+          ],
+        }),
+      });
+
+    const res = await generateSensemaking({
+      ai: { run: mockRun } as unknown as Ai,
+      reserveGlobal: async () => true,
+      lang: "zh",
+      title: "AI 全球治理審議",
+      description: "公共監督與跨國規則",
+      mathResult,
+      statements,
+      mathRevision: 1,
+      now: 1000,
+    });
+
+    expect(res.status).toBe("ready");
+    if (res.status !== "ready") return;
+    expect(res.tensions).toHaveLength(1);
+    expect(res.tensions[0]!.groupAPerspective).toBe(longPerspectiveA);
+    expect(res.tensions[0]!.groupBPerspective).toBe(longPerspectiveB);
+
+    const discoverSys = String((mockRun.mock.calls[0]![1] as any).messages[0].content);
+    const synSys = String((mockRun.mock.calls[2]![1] as any).messages[0].content);
+    expect(discoverSys).toContain("Traditional Chinese (Taiwan, zh-TW)");
+    expect(discoverSys).toContain("never 人工智能");
+    expect(synSys).toContain("Traditional Chinese (Taiwan, zh-TW)");
+    expect(synSys).toContain("never 人工智能");
+  });
+
+  it("normalizeTensionSlotPerspective 與 generateSensemaking 修正 groupAPerspective/groupBPerspective 誤用 Group A/B 的槽位錯置", async () => {
+    expect(normalizeTensionSlotPerspective("Group A overwhelmingly supports halting.", "C", "A")).toBe(
+      "Group C overwhelmingly supports halting.",
+    );
+    expect(normalizeTensionSlotPerspective("Group B rejects this approach.", "D", "B")).toBe(
+      "Group D rejects this approach.",
+    );
+    expect(normalizeTensionSlotPerspective("第 A 群一致支持氣候轉向。", "E", "A")).toBe(
+      "第 E 群一致支持氣候轉向。",
+    );
+    expect(normalizeTensionSlotPerspective("第B群反對設立門檻。", "C", "B")).toBe(
+      "第C群反對設立門檻。",
+    );
+    expect(normalizeTensionSlotPerspective("Group C rejects this, unlike Group A.", "C", "A")).toBe(
+      "Group C rejects this, unlike Group A.",
+    );
+    expect(normalizeTensionSlotPerspective("Group A supports this.", "A", "A")).toBe(
+      "Group A supports this.",
+    );
+    expect(
+      normalizeTensionSlotPerspective(
+        "第 A 群支持此項，但本群反對。",
+        "C",
+        "A",
+        "Unlike Group A, this group opposes halting.",
+      ),
+    ).toBe("第 A 群支持此項，但本群反對。");
+
+    const { mathResult } = createMockMathResult();
+    const statements = Array.from({ length: 9 }, (_, i) => ({
+      sid: i + 1,
+      text: `Statement ${i + 1}`,
+    }));
+    const sids = statements.map((s) => s.sid);
+    const groupC: MathResult["groups"][number] = {
+      id: 2,
+      label: "C",
+      size: 10,
+      center: [0.8, 0.5],
+      representative: [{ sid: 1, direction: "agree", prob: 0.9, probTest: 0.9, repness: 2, repnessTest: 2, metric: 2, nSuccess: 9, nSeen: 10 }],
+      statementStats: sids.map((sid) => ({
+        sid,
+        agrees: sid <= 4 || sid === 9 ? 9 : 1,
+        disagrees: sid <= 4 || sid === 9 ? 1 : 9,
+        passes: 0,
+        seen: 10,
+      })),
+    };
+    const groupD: MathResult["groups"][number] = {
+      id: 3,
+      label: "D",
+      size: 10,
+      center: [-0.8, -0.5],
+      representative: [{ sid: 5, direction: "agree", prob: 0.9, probTest: 0.9, repness: 2, repnessTest: 2, metric: 2, nSuccess: 9, nSeen: 10 }],
+      statementStats: sids.map((sid) => ({
+        sid,
+        agrees: sid >= 5 ? 9 : 1,
+        disagrees: sid >= 5 ? 1 : 9,
+        passes: 0,
+        seen: 10,
+      })),
+    };
+    const fourGroupMath: MathResult = {
+      ...mathResult,
+      nParticipantsTotal: 60,
+      nParticipantsClustered: 60,
+      k: 4,
+      groups: [...mathResult.groups, groupC, groupD],
+    };
+
+    const mockRun = vi
+      .fn()
+      .mockResolvedValueOnce({
+        response: JSON.stringify({
+          topics: [
+            { id: "t1", title: "Governance", description: "Rules and stops" },
+            { id: "t2", title: "Safety", description: "Risk checks" },
+            { id: "t3", title: "Accountability", description: "Public oversight" },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        response: JSON.stringify({
+          assignments: statements.map((s, idx) => ({
+            sid: s.sid,
+            primaryTopicId: idx < 4 ? "t1" : idx < 8 ? "t2" : "t3",
+            secondaryTopicId: null,
+          })),
+        }),
+      })
+      .mockResolvedValueOnce({
+        response: JSON.stringify({
+          overview: { summary: "Deliberation explored governance pacing.", citedStatementIds: [1, 9] },
+          commonGround: {
+            keyPoints: [{ title: "Oversight", description: "Broad support for oversight.", direction: "agree", citedStatementIds: [9] }],
+          },
+          groupPortraits: [0, 1, 2, 3].map((gid) => ({
+            groupId: gid,
+            title: `Group ${String.fromCharCode(65 + gid)} view`,
+            summary: "Distinctive stance.",
+            keyStances: [{ sid: gid % 2 === 0 ? 1 : 5, summary: "Supports key claim." }],
+          })),
+          tensions: [
+            {
+              groupAId: 2,
+              groupBId: 3,
+              topic: "Immediate halt",
+              groupAPerspective: "Group A overwhelmingly supports halting immediately.",
+              groupBPerspective: "Group B rejects halting immediately.",
+              tensions: "Pause versus gradual rules.",
+              bridgingQuestion: "What safety triggers justify a pause?",
+              citedStatementIds: [1],
+            },
+          ],
+        }),
+      });
+
+    const res = await generateSensemaking({
+      ai: { run: mockRun } as unknown as Ai,
+      reserveGlobal: async () => true,
+      lang: "en",
+      title: "AI Deliberation",
+      description: "Public oversight",
+      mathResult: fourGroupMath,
+      statements,
+      mathRevision: 2,
+      now: 2000,
+    });
+
+    expect(res.status).toBe("ready");
+    if (res.status !== "ready") return;
+    const synSys = String((mockRun.mock.calls[2]![1] as any).messages[0].content);
+    expect(synSys).toContain('Keys "groupAPerspective" and "groupBPerspective" are structural JSON slot names');
+    expect(synSys).toContain("How the group identified by groupAId views this");
+
+    expect(res.tensions).toHaveLength(1);
+    expect(res.tensions[0]!.groupALabel).toBe("C");
+    expect(res.tensions[0]!.groupBLabel).toBe("D");
+    expect(res.tensions[0]!.groupAPerspective).toBe("Group C overwhelmingly supports halting immediately.");
+    expect(res.tensions[0]!.groupBPerspective).toBe("Group D rejects halting immediately.");
   });
 });

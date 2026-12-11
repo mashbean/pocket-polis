@@ -7,6 +7,7 @@ import { consensusStatements, representativeStatements } from "./repness";
 import { hashSeed, mulberry32 } from "./rng";
 import type {
   ConsensusStatement,
+  DiverseTensionsResult,
   GroupResult,
   MathResult,
   OpinionPoint,
@@ -112,7 +113,22 @@ export function computeMath(input: PipelineInput): PipelineOutput {
 
   const consensus = consensusStatements(matrix, assignments, grouping.k, 5, MIN_GROUP_STATS_SIZE);
   const bridging = bridgingRank(matrix, mulberry32(hashSeed(`${input.conversationId}:bridging:${votes.length}`)));
-  const diverseTensions = diverseBjrTensions(matrix);
+  // Pre-filter G01-F3 residual-safe statements (residual === 0 or >= k) before DiverseBJR
+  // so post-filtering in privacySafeMathResult does not drop early stances and shrink coveredCount.
+  const clusteredSeenBySid = new Map<number, number>();
+  for (const g of groups) {
+    for (const cell of g.statementStats ?? []) {
+      clusteredSeenBySid.set(cell.sid, (clusteredSeenBySid.get(cell.sid) ?? 0) + cell.seen);
+    }
+  }
+  const diverseAllowedSids = new Set<number>();
+  for (const st of statementStats) {
+    const residual = st.seen - (clusteredSeenBySid.get(st.sid) ?? 0);
+    if (residual === 0 || residual >= MIN_GROUP_STATS_SIZE) {
+      diverseAllowedSids.add(st.sid);
+    }
+  }
+  const diverseTensions = diverseBjrTensions(matrix, { allowedSids: diverseAllowedSids });
 
   const pidPoints: Record<string, OpinionPoint> = {};
   matrix.pids.forEach((pid, i) => {
@@ -183,13 +199,37 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
   }
 
   const rawDiverse = result.diverseTensions ?? null;
-  const safeDiverse =
-    rawDiverse &&
-    result.nParticipantsClustered >= k &&
-    rawDiverse.stances.length > 0 &&
-    rawDiverse.stances.every((s) => s.seen >= k && s.supportCount >= k)
-      ? rawDiverse
-      : null;
+  const isDiverseResidualSafe = (sid: number): boolean => {
+    const total = totals.get(sid);
+    if (!total) return false;
+    let clusteredSeen = 0;
+    for (const g of result.groups) clusteredSeen += cellOf(g, sid)?.seen ?? 0;
+    const residual = total.seen - clusteredSeen;
+    return residual === 0 || residual >= k;
+  };
+  const safeDiverse = ((): DiverseTensionsResult | null => {
+    if (
+      !rawDiverse ||
+      result.nParticipantsClustered < k ||
+      rawDiverse.stances.length === 0 ||
+      !rawDiverse.stances.every((s) => s.seen >= k && s.supportCount >= k)
+    ) {
+      return null;
+    }
+    const kept = rawDiverse.stances.filter((s) => isDiverseResidualSafe(s.sid));
+    if (kept.length === rawDiverse.stances.length) return rawDiverse;
+    if (kept.length === 0) return null;
+    const sumNewly = kept.reduce((sum, s) => sum + s.newlyCovered, 0);
+    const maxSupport = kept.reduce((m, s) => Math.max(m, s.supportCount), 0);
+    const coveredCount = Math.min(rawDiverse.nParticipants, Math.max(sumNewly, maxSupport));
+    return {
+      ...rawDiverse,
+      stances: kept,
+      coveredCount,
+      coverageRatio: rawDiverse.nParticipants > 0 ? round(coveredCount / rawDiverse.nParticipants) : 0,
+      minPairwiseDistance: kept.length >= 2 ? rawDiverse.minPairwiseDistance : null,
+    };
+  })();
 
   const sanitizeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] => {
     if (result.nParticipantsClustered < k || reportable.length < 2) {

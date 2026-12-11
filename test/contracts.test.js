@@ -690,6 +690,21 @@ describe("即時互動意見地圖與本地投影（#live-map-section / opinion-
     expect(opinionMapJs).toContain("isPresent && kp.citedStatementIds?.length === 1 && primaryStmt?.text");
   });
 
+  it("renderTensionCitations 僅於綜整與分群版本一致時才顯示分群同意率膠囊", () => {
+    const js = read("public/js/report.js");
+    const fnStart = js.indexOf("function renderTensionCitations(tn)");
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnEnd = js.indexOf("function renderGroupPortraits", fnStart);
+    const fnBody = js.slice(fnStart, fnEnd > fnStart ? fnEnd : fnStart + 2500);
+
+    expect(fnBody).toContain("isMathAligned");
+    expect(fnBody).toContain("currentSynthesis?.isStale");
+    expect(fnBody).toContain("currentSynthesis?.mathRevision");
+    expect(fnBody).toContain("currentMathResult?.computedAt");
+    expect(fnBody).toMatch(/if\s*\(\s*isMathAligned\s*&&\s*statA\b/);
+    expect(fnBody).toContain("tension-stat-compare");
+  });
+
   it("i18n 插值保留字面 $& / $$ 且參與頁載入 localVotes 時過濾異常項目", () => {
     const interpolated = t("a.manage", { title: "Price $$50 & $& literal" });
     expect(interpolated).toContain("Price $$50 & $& literal");
@@ -736,12 +751,38 @@ describe("即時互動意見地圖與本地投影（#live-map-section / opinion-
     expect(STRINGS["r.diverseTensionsHint"][1]).toBe(
       "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing uncommon ground.",
     );
+    expect(STRINGS["r.stanceAgree"][0]).toContain("立場");
+    expect(STRINGS["r.stanceAgree"][0]).toContain("{pct}");
+    expect(STRINGS["r.stanceAgree"][1].toLowerCase()).toContain("stance");
+    expect(STRINGS["r.stanceAgree"][1]).toContain("{pct}");
+    expect(STRINGS["r.stanceDisagree"][0]).toContain("立場");
+    expect(STRINGS["r.stanceDisagree"][0]).toContain("{pct}");
+    expect(STRINGS["r.stanceDisagree"][1].toLowerCase()).toContain("stance");
+    expect(STRINGS["r.stanceDisagree"][1]).toContain("{pct}");
 
-    for (const key of ["m.interactHint", "r.diverseTensionsTitle", "r.diverseTensionsHint", "r.diverseTensionsCoverage"]) {
+    for (const key of [
+      "m.interactHint",
+      "r.diverseTensionsTitle",
+      "r.diverseTensionsHint",
+      "r.diverseTensionsCoverage",
+      "r.stanceAgree",
+      "r.stanceDisagree",
+    ]) {
       expect(STRINGS[key]).toHaveLength(2);
       expect(STRINGS[key][0].length).toBeGreaterThan(0);
       expect(STRINGS[key][1].length).toBeGreaterThan(0);
     }
+
+    expect(reportJs).toContain("r.stanceAgree");
+    expect(reportJs).toContain("r.stanceDisagree");
+    expect(reportJs).not.toContain("stance.supportCount");
+    expect(opinionMapJs).toContain("r.stanceAgree");
+    expect(opinionMapJs).toContain("r.stanceDisagree");
+    expect(opinionMapJs).not.toContain("stance.supportCount");
+    expect(opinionMapJs).toContain("inspector-vote-bar");
+    expect(/el\(\s*["'][a-z0-9]+["']\s*,\s*\{[^}]*\bstyle\s*:/i.test(opinionMapJs)).toBe(false);
+    expect(reportJs).not.toContain("innerHTML");
+    expect(opinionMapJs).not.toContain("innerHTML");
   });
 
   it("即時輪詢端點與結果頁重整繞過瀏覽器快取並具單調 generatedAt 防回退", () => {

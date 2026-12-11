@@ -209,4 +209,65 @@ describe("diverseBjrTensions (bipolar Stage-1 ε-deduped DiverseBJR)", () => {
     expect(elapsedMs).toBeLessThan(500);
     expect(jsonBytes).toBeLessThan(2048);
   });
+
+  it("G01-F2 Stage-2 fallback requires population-relative support but keeps small-conversation fallbacks", () => {
+    // 5,000 honest participants all agree on sid 1-30; 20 attackers split 10/10 on sid 31
+    // (support share 0.2%) with sid 1-6 agree filler so all 20 are clustered.
+    const votes: VoteRow[] = [];
+    for (let i = 0; i < 5_000; i++) {
+      for (let sid = 1; sid <= 30; sid++) votes.push({ pid: `h${i}`, sid, value: 1 });
+    }
+    for (let i = 0; i < 20; i++) {
+      votes.push({ pid: `atk${i}`, sid: 31, value: i < 10 ? 1 : -1 });
+      for (let sid = 1; sid <= 6; sid++) votes.push({ pid: `atk${i}`, sid, value: 1 });
+    }
+    const large = computeMath({
+      conversationId: "g01-f2-diverse-floor",
+      votes,
+      statementIds: Array.from({ length: 31 }, (_, j) => j + 1),
+      computedAt: 1000,
+    });
+    expect(large.publicResult.nParticipantsClustered).toBe(5_020);
+    const largeSids = (large.publicResult.diverseTensions?.stances ?? []).map((s) => s.sid);
+    expect(largeSids).not.toContain(31);
+
+    // Small conversation: sid 1 is split 3 agree / 3 disagree, sid 2-8 are shared filler.
+    const smallVotes: VoteRow[] = [];
+    for (let i = 0; i < 30; i++) {
+      const pid = `s${i}`;
+      if (i < 3) smallVotes.push({ pid, sid: 1, value: 1 });
+      else if (i < 6) smallVotes.push({ pid, sid: 1, value: -1 });
+      for (let sid = 2; sid <= 8; sid++) smallVotes.push({ pid, sid, value: 1 });
+    }
+    const small = computeMath({
+      conversationId: "g01-f2-small-fallback",
+      votes: smallVotes,
+      statementIds: Array.from({ length: 8 }, (_, j) => j + 1),
+      computedAt: 1000,
+    });
+    const smallStances = small.publicResult.diverseTensions?.stances ?? [];
+    expect(smallStances.some((s) => s.sid === 1 && s.supportCount >= 3)).toBe(true);
+  });
+
+  it("respects allowedSids whitelist and soft-deduplicates opposite poles of the same statement when alternatives exist", () => {
+    const votes: VoteRow[] = [];
+    for (let i = 0; i < 100; i++) {
+      const pid = `p${i}`;
+      votes.push({ pid, sid: 10, value: i < 50 ? 1 : -1 });
+      votes.push({ pid, sid: 11, value: i < 35 ? 1 : -1 });
+      votes.push({ pid, sid: 12, value: i >= 35 && i < 65 ? 1 : -1 });
+      votes.push({ pid, sid: 13, value: i >= 65 && i < 85 ? 1 : -1 });
+      votes.push({ pid, sid: 14, value: i >= 85 ? 1 : -1 });
+    }
+    const matrix = buildMatrix(votes, [10, 11, 12, 13, 14], 1);
+    const allowed = new Set([11, 12, 13, 14]);
+    const filtered = diverseBjrTensions(matrix, { targetK: 4, allowedSids: allowed });
+    expect(filtered).not.toBeNull();
+    expect(filtered!.stances.every((s) => allowed.has(s.sid))).toBe(true);
+
+    const softDeduped = diverseBjrTensions(matrix, { targetK: 4 });
+    expect(softDeduped).not.toBeNull();
+    const sids = softDeduped!.stances.map((s) => s.sid);
+    expect(new Set(sids).size).toBe(sids.length);
+  });
 });

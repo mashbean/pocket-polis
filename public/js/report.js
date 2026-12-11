@@ -687,6 +687,13 @@ function renderTensions(tensions) {
 
 function renderTensionCitations(tn) {
   if (!tn.citedStatementIds || tn.citedStatementIds.length === 0) return null;
+  // Avoid overlaying re-clustered group percentages onto stale synthesis snapshots
+  // whose cluster IDs/letters (e.g. B vs C) may have shifted since generation.
+  const isMathAligned =
+    !currentSynthesis?.isStale &&
+    (typeof currentSynthesis?.mathRevision !== "number" ||
+      typeof currentMathResult?.computedAt !== "number" ||
+      currentSynthesis.mathRevision === currentMathResult.computedAt);
   const groupA = currentMathResult?.groups.find((g) => g.id === tn.groupAId);
   const groupB = currentMathResult?.groups.find((g) => g.id === tn.groupBId);
   const colorA = groupColor(tn.groupAId);
@@ -702,7 +709,7 @@ function renderTensionCitations(tn) {
     const chip = citationButton(sid);
     const nodes = [chip];
 
-    if (statA && statA.seen > 0 && statB && statB.seen > 0) {
+    if (isMathAligned && statA && statA.seen > 0 && statB && statB.seen > 0) {
       const aPct = Math.round((statA.agrees / statA.seen) * 100);
       const bPct = Math.round((statB.agrees / statB.seen) * 100);
       const labelA = tn.groupALabel;
@@ -894,19 +901,24 @@ function buildDiverseTensionsCard(result) {
     ),
   });
 
+  const globalStatMap = new Map((result.statementStats || []).map((s) => [s.sid, s]));
   const list = el("div", { class: "diverse-stance-list" });
   dt.stances.forEach((stance, idx) => {
     const stmt = statementIndex.get(stance.sid);
-    const seen = Math.max(1, stance.seen || 1);
-    const dirVotes = stance.direction === "agree" ? stance.agrees : stance.disagrees;
+    const stat = globalStatMap.get(stance.sid) || stance;
+    const seen = Math.max(1, stat.seen || 1);
+    const dirVotes = stance.direction === "agree" ? stat.agrees : stat.disagrees;
     const dirPct = Math.round((dirVotes / seen) * 100);
-    const dirWord = stance.direction === "agree" ? t("r.agreeWord") : t("r.disagreeWord");
+    const dirTagText =
+      stance.direction === "agree"
+        ? tf("r.stanceAgree", "同意立場 · {pct}%", "Agree stance · {pct}%", { pct: formatNumber(dirPct) })
+        : tf("r.stanceDisagree", "不同意立場 · {pct}%", "Disagree stance · {pct}%", { pct: formatNumber(dirPct) });
 
     const bar = el("div", { class: "vote-bar" });
     for (const [cls, n] of [
-      ["agree", stance.agrees],
-      ["disagree", stance.disagrees],
-      ["pass", stance.passes],
+      ["agree", stat.agrees],
+      ["disagree", stat.disagrees],
+      ["pass", stat.passes],
     ]) {
       const seg = el("div", { class: cls });
       seg.style.width = `${(n / seen) * 100}%`;
@@ -918,10 +930,10 @@ function buildDiverseTensionsCard(result) {
       "{a} 同意 · {d} 不同意 · {p} 略過／{n}",
       "{a} agree · {d} disagree · {p} pass / {n}",
       {
-        a: formatNumber(stance.agrees),
-        d: formatNumber(stance.disagrees),
-        p: formatNumber(stance.passes),
-        n: formatNumber(stance.seen),
+        a: formatNumber(stat.agrees),
+        d: formatNumber(stat.disagrees),
+        p: formatNumber(stat.passes),
+        n: formatNumber(stat.seen),
       },
     );
 
@@ -930,11 +942,7 @@ function buildDiverseTensionsCard(result) {
       el("div", { class: "text" }, [
         el("div", { class: "diverse-stance-top" }, [
           citationButton(stance.sid),
-          el("span", { class: `tag ${stance.direction}`, text: `${dirPct}% ${dirWord}` }),
-          el("span", {
-            class: "tally-chip",
-            text: `${formatNumber(stance.supportCount)}/${formatNumber(dt.nParticipants)}`,
-          }),
+          el("span", { class: `tag ${stance.direction}`, text: dirTagText }),
           el("span", { class: "tally-chip", text: tallyText }),
         ]),
         el("div", { class: "statement-body", dir: "auto", text: stmt ? stmt.text : `#${stance.sid}` }),
