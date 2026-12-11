@@ -44,6 +44,10 @@
 
 Community Notes／Agora 那一類 bridging-based ranking 的單因子版：`r_ij ≈ μ + a_i + b_j + f_i·g_j`（agree=1、disagree=-1、pass=0，未投不計），交替最小平方加 L2 正則化（截距 0.03、因子 0.15）跑 40 輪，亂數種子由對話 id 與票數決定，結果可重現。`b_j` 是扣掉立場軸之後的同意程度（橋接分數），`|g_j|` 正規化後是極化度。同樣的原始同意率，被單一陣營撐起來的陳述分數較低、極化度較高。只輸出陳述層級的 `score`、`polarity`、票數，不輸出參與者的 `a`、`f`；納入分群者不足 4 人或陳述票數低於 max(3, 10%) 者不列。與第 5 節的 group-aware consensus 互補：那一個看「每一群都傾向同一邊」，這一個不依賴分群結果。
 
+### 5c. 多元張力光譜（`diverse-bjr.ts`）
+
+與跨群共識／橋接排序分工處理非共識面：針對存在實質正反分歧（`seen >= max(4, min(20, ceil(0.1*n)))` 且少數側比例 `min(agrees, disagrees) / seen >= 0.15`，依少數側比例降冪最多取前 32 則）的陳述，將 `agree` 與 `disagree` 極性各自編碼為獨立候選立場（單側票數至少 3 票）與壓縮 `Uint32Array` bitset，於其上執行雙極版 **DiverseBJR**（Diversity-aware Balanced Justified Representation；參考 Salim Hafid、Manon Berriche 與 Jean-Philippe Cointet 2026 年論文 [arXiv:2602.15439](https://arxiv.org/abs/2602.15439) 與 [audreyt/diversebjr](https://github.com/audreyt/diversebjr) 實作）。演算法上限取 `targetK = 5`、`ε = 0.55`（成對 Jaccard 距離 `<= 0.55` 視為同質鄰居）：Stage 1 依均衡配額 `r_t = floor(n/k) (+1)` 優先於非鄰居中擇支持最高立場（若非鄰居已無達標者再退回全體達標者以保留 BJR 保證），每次選後以貪婪可行性模擬器確認後續配額仍可滿足才將鄰居標記排除；Stage 2 在非鄰居中最大化尚未被覆蓋的新參與者數，若無任何新增涵蓋即提前停止。公開輸出經 `privacySafeMathResult` 把關，確保納入分群者 `< k` 或任一立場支持／曝光不足 `k` 時不公開。
+
 ### 6. 陳述路由（`conversation.ts`）
 
 下一句抽選：在參與者未投過的已核准陳述中，以 `1/(1+已得票數)` 加權隨機——票少的新陳述優先曝光。

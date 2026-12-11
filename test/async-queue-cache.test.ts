@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({
@@ -13,7 +14,7 @@ vi.mock("cloudflare:workers", () => ({
 
 import worker, { type SensemakingQueueMessage } from "../src/index";
 import { AI_ATTEMPT_WINDOW_MS, SYNTHESIS_AI_CLAIM_KEY } from "../src/ai-budget";
-import { Conversation } from "../src/conversation";
+import { Conversation, SYNTHESIS_PENDING_TIMEOUT_MS } from "../src/conversation";
 import { NeuronCoordinator } from "../src/neuron-coordinator";
 import { DETERMINISTIC_MODEL, SENSEMAKING_MODEL, SYNTHESIS_PRIVACY_VERSION } from "../src/sensemaking";
 
@@ -280,7 +281,7 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(res.needsEnqueue?.sourceRevision).toBe(2000000);
   });
 
-  it("佇列發送失敗時透過 markSensemakingEnqueueFailed 恢復狀態，不殘留 15 分鐘 pending", async () => {
+  it("佇列發送失敗時透過 markSensemakingEnqueueFailed 恢復狀態，不殘留 5 分鐘 pending", async () => {
     const ctx = {
       storage: {
         sql: new MockSqlStorage(),
@@ -583,6 +584,56 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     });
   });
 
+  it("protects SENSEMAKING_QUEUE.send on GET /synthesis with ctx.waitUntil so client aborts cannot orphan pending jobs", async () => {
+    const ctx = {
+      storage: {
+        sql: new MockSqlStorage(),
+        transactionSync: (fn: () => void) => fn(),
+      },
+    } as any;
+    const conv = new Conversation(ctx, {} as any);
+    ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+      "settings",
+      JSON.stringify({ title: "標題", description: "說明", autoApprove: true }),
+    );
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "waituntl01");
+    vi.spyOn(conv as any, "getResults").mockResolvedValue({
+      result: { computedAt: 42, nParticipantsClustered: 10, groups: [{}, {}], nParticipantsTotal: 10, nVotes: 50 },
+      you: null,
+    });
+    vi.spyOn(conv, "publicStatements").mockResolvedValue({
+      statements: [{ sid: 1, text: "s1" }, { sid: 2, text: "s2" }, { sid: 3, text: "s3" }],
+    });
+    vi.spyOn(conv, "isConversation").mockResolvedValue(true);
+
+    let sendResolved = false;
+    const send = vi.fn(async () => {
+      await Promise.resolve();
+      sendResolved = true;
+    });
+    const waitUntilPromises: Array<Promise<unknown>> = [];
+    const execCtx = {
+      waitUntil: vi.fn((p: Promise<unknown>) => {
+        waitUntilPromises.push(p);
+      }),
+    } as any;
+    const env = {
+      CONVERSATION: { getByName: vi.fn().mockReturnValue(conv) },
+      SENSEMAKING_QUEUE: { send },
+    } as any;
+
+    const req = new Request("https://example.com/api/conversations/waituntl01/synthesis", {
+      headers: { "Cache-Control": "no-cache" },
+    });
+    const res = await worker.fetch(req, env, execCtx);
+    expect(res.status).toBe(200);
+    expect(execCtx.waitUntil).toHaveBeenCalledTimes(1);
+    await Promise.all(waitUntilPromises);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sendResolved).toBe(true);
+  });
+
   it("meta revision 未變但 math.result.computedAt 改變時（滿 24h）能正確判定 stale 並觸發 enqueue", async () => {
     const ctx = {
       storage: {
@@ -679,7 +730,7 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(data.status).toBe("unavailable");
   });
 
-  it("舊版或無 schemaVersion 之 legacy mathCache 立即判定失效並重算，持久化 schemaVersion: 2 與 group statementStats", async () => {
+  it("舊版或無 schemaVersion 之 legacy mathCache 立即判定失效並重算，持久化 schemaVersion: 4 與 group statementStats", async () => {
     const sqlStorage = new MockSqlStorage();
     sqlStorage.statements = [
       { sid: 1, text: "s1", status: "approved" },
@@ -708,9 +759,10 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     const conv = new Conversation(ctx, {} as any);
     const now = 1000000;
 
-    // 模擬舊版未含 schemaVersion 且 groups 缺少 statementStats 的 mathCache
+    // 模擬舊版 schemaVersion: 3 且 groups 缺少 diverseTensions / minGroupProb 的 mathCache
     const legacyMathCache = {
       revision: 1,
+      schemaVersion: 3,
       publicResult: {
         conversationId: "conv123456",
         computedAt: now - 1000,
@@ -720,8 +772,8 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
         inclusionThreshold: 1,
         k: 2,
         groups: [
-          { id: 0, label: "0", size: 3, center: [0, 0], representative: [] },
-          { id: 1, label: "1", size: 3, center: [1, 1], representative: [] },
+          { id: 0, label: "0", size: 3, center: [0, 0], representative: [], statementStats: [] },
+          { id: 1, label: "1", size: 3, center: [1, 1], representative: [], statementStats: [] },
         ],
         consensus: { agree: [], disagree: [] },
         statementStats: [],
@@ -743,12 +795,185 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(results?.result.groups[0].statementStats).toBeDefined();
     expect(results?.result.groups[0].statementStats.length).toBeGreaterThan(0);
 
-    // 驗證 SQLite meta 中實際持久化了 schemaVersion: 2 的結構
+    // 驗證 SQLite meta 中實際持久化了 schemaVersion: 4 的結構（含 statementStats、pcaModel 與 diverseTensions）
     const storedRaw = sqlStorage.exec("SELECT value FROM meta WHERE key = ?", "mathCache").one()?.value;
     expect(storedRaw).toBeDefined();
     const storedCache = JSON.parse(storedRaw!);
-    expect(storedCache.schemaVersion).toBe(2);
+    expect(storedCache.schemaVersion).toBe(4);
+    expect(storedCache.publicResult.pcaModel).toBeDefined();
+    expect(storedCache.publicResult.diverseTensions).toBeDefined();
     expect(storedCache.publicResult.groups.every((g: any) => Array.isArray(g.statementStats) && g.statementStats.length > 0)).toBe(true);
+  });
+
+  it("schemaVersion 4 且缺 diverseTensions 或 consensus 缺 minGroupProb 欄位的快取立即補算一次，第二次不重算", async () => {
+    const sqlStorage = new MockSqlStorage();
+    sqlStorage.statements = [
+      { sid: 1, text: "s1", status: "approved" },
+      { sid: 2, text: "s2", status: "approved" },
+      { sid: 3, text: "s3", status: "approved" },
+      { sid: 4, text: "s4", status: "approved" },
+    ];
+    sqlStorage.votes = [];
+    for (let i = 0; i < 6; i++) {
+      const pid = `p${i}`;
+      const half = i < 3;
+      sqlStorage.votes.push(
+        { pid, sid: 1, value: half ? 1 : -1 },
+        { pid, sid: 2, value: half ? -1 : 1 },
+        { pid, sid: 3, value: i % 2 === 0 ? 1 : -1 },
+        { pid, sid: 4, value: 1 },
+      );
+    }
+
+    const ctx = {
+      storage: {
+        sql: sqlStorage,
+        transactionSync: (fn: () => void) => fn(),
+      },
+    } as any;
+
+    const conv = new Conversation(ctx, {} as any);
+    const now = 2000000;
+    const prevCache = {
+      schemaVersion: 4,
+      revision: 1,
+      publicResult: {
+        computedAt: now - 1000,
+        nParticipantsTotal: 6,
+        nParticipantsClustered: 6,
+        nVotes: 24,
+        nStatements: 4,
+        inclusionThreshold: 1,
+        k: 2,
+        silhouette: 0.8,
+        points: [],
+        groups: [
+          { id: 0, label: "A", size: 3, center: [1, 0], representative: [], statementStats: [] },
+          { id: 1, label: "B", size: 3, center: [-1, 0], representative: [], statementStats: [] },
+        ],
+        consensus: {
+          agree: [{ sid: 4, direction: "agree", prob: 0.875, probTest: 2.0, metric: 0.64 }],
+          disagree: [],
+        },
+        statementStats: [],
+      },
+      pidPoints: {},
+    };
+
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "conv4backf");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "revision", "1");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathCache", JSON.stringify(prevCache));
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathComputedAt", String(now - 1000));
+
+    const first = await conv.getResults(null, now);
+    expect(first).toBeDefined();
+    expect(first?.result.diverseTensions).not.toBeUndefined();
+    expect(first?.result.diverseTensions).not.toBeNull();
+    expect(first?.result.consensus.agree.length).toBeGreaterThan(0);
+    expect(first?.result.consensus.agree[0]!.minGroupProb).not.toBeUndefined();
+    const storedRaw = sqlStorage.exec("SELECT value FROM meta WHERE key = ?", "mathCache").one()?.value;
+    const firstComputedAt = JSON.parse(storedRaw!).publicResult.computedAt;
+
+    const second = await conv.getResults(null, now + 100);
+    expect(second?.result.computedAt).toBe(firstComputedAt);
+  });
+
+  it("schemaVersion 4 的 mathCache 若 diverseTensions 仍含未分群餘數不安全立場（residual 1..2），首次補算排除後持久化，第二次不重算", async () => {
+    const sqlStorage = new MockSqlStorage();
+    sqlStorage.statements = [
+      { sid: 1, text: "s1", status: "approved" },
+      { sid: 2, text: "s2", status: "approved" },
+      { sid: 3, text: "s3", status: "approved" },
+      { sid: 4, text: "s4", status: "approved" },
+    ];
+    sqlStorage.votes = [];
+    for (let i = 0; i < 6; i++) {
+      const pid = `p${i}`;
+      const half = i < 3;
+      sqlStorage.votes.push(
+        { pid, sid: 1, value: half ? 1 : -1 },
+        { pid, sid: 2, value: half ? -1 : 1 },
+        { pid, sid: 3, value: i % 2 === 0 ? 1 : -1 },
+        { pid, sid: 4, value: 1 },
+      );
+    }
+    // 1 名只投 sid=1 的未分群投票者，使 sid=1 的未分群餘數為 1
+    sqlStorage.votes.push({ pid: "unclustered-1", sid: 1, value: 1 });
+
+    const ctx = {
+      storage: {
+        sql: sqlStorage,
+        transactionSync: (fn: () => void) => fn(),
+      },
+    } as any;
+
+    const conv = new Conversation(ctx, {} as any);
+    const now = 4000000;
+    const prevCache = {
+      schemaVersion: 4,
+      revision: 1,
+      publicResult: {
+        computedAt: now - 1000,
+        nParticipantsTotal: 7,
+        nParticipantsClustered: 6,
+        nVotes: 25,
+        nStatements: 4,
+        inclusionThreshold: 2,
+        k: 2,
+        silhouette: 0.8,
+        points: [],
+        groups: [
+          {
+            id: 0, label: "A", size: 3, center: [1, 0], representative: [],
+            statementStats: [{ sid: 1, agrees: 3, disagrees: 0, passes: 0, seen: 3 }],
+          },
+          {
+            id: 1, label: "B", size: 3, center: [-1, 0], representative: [],
+            statementStats: [{ sid: 1, agrees: 0, disagrees: 3, passes: 0, seen: 3 }],
+          },
+        ],
+        consensus: {
+          agree: [{ sid: 4, direction: "agree", prob: 0.875, probTest: 2.0, metric: 0.64, minGroupProb: 0.8 }],
+          disagree: [],
+        },
+        statementStats: [
+          { sid: 1, agrees: 4, disagrees: 3, passes: 0, seen: 7 },
+        ],
+        diverseTensions: {
+          method: "diverse-bjr-bipolar",
+          targetK: 5,
+          epsilon: 0.55,
+          nParticipants: 6,
+          minSeen: 4,
+          coveredCount: 3,
+          coverageRatio: 0.5,
+          minPairwiseDistance: null,
+          stances: [
+            { sid: 1, direction: "agree", supportCount: 3, supportShare: 0.5, newlyCovered: 3, seen: 6, agrees: 3, disagrees: 3, passes: 0 },
+          ],
+        },
+      },
+      pidPoints: {},
+    };
+
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "conv4divsafe");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "revision", "1");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathCache", JSON.stringify(prevCache));
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathComputedAt", String(now - 1000));
+
+    const first = await conv.getResults(null, now);
+    expect(first).toBeDefined();
+    expect(first?.result.computedAt).toBe(now);
+    const firstSids = (first?.result.diverseTensions?.stances ?? []).map((s) => s.sid);
+    expect(firstSids).not.toContain(1);
+
+    const storedRaw = sqlStorage.exec("SELECT value FROM meta WHERE key = ?", "mathCache").one()?.value;
+    const storedCache = JSON.parse(storedRaw!);
+    const firstComputedAt = storedCache.publicResult.computedAt;
+    expect(firstComputedAt).toBe(now);
+
+    const second = await conv.getResults(null, now + 100);
+    expect(second?.result.computedAt).toBe(firstComputedAt);
   });
 
   it("確定性 fallback (persistDeterministicReady) 僅在 mathRevision 一致時重用現有 ready 快取，revision 變更時重新生成", async () => {
@@ -1036,12 +1261,13 @@ describe("Per-conversation AI claim and deployment coordinator", () => {
     // 第一次：送件
     const first = await conv.checkOrStartSynthesis("conv123456", 0);
     expect(first.needsEnqueue?.sourceRevision).toBe(42);
-    // 15 分鐘內：pending，不重送
-    const during = await conv.checkOrStartSynthesis("conv123456", 10 * MIN);
+    // 5 分鐘內：pending，不重送
+    expect(SYNTHESIS_PENDING_TIMEOUT_MS).toBe(5 * MIN);
+    const during = await conv.checkOrStartSynthesis("conv123456", 4 * MIN);
     expect(during.response.status).toBe("pending");
     expect(during.needsEnqueue).toBeUndefined();
     // 逾時：以確定性摘要結案，不重送
-    const after = await conv.checkOrStartSynthesis("conv123456", 16 * MIN);
+    const after = await conv.checkOrStartSynthesis("conv123456", 6 * MIN);
     expect(after.needsEnqueue).toBeUndefined();
     expect(after.response.status).toBe("ready");
     if (after.response.status !== "ready") return;
@@ -1395,6 +1621,275 @@ describe("Per-conversation AI claim and deployment coordinator", () => {
     expect(aiRun).not.toHaveBeenCalled();
   });
 
+  it("preserves existing valid AI synthesis on transient deterministic fallback / error and persistDeterministicReady", async () => {
+    const { ctx } = convCtx();
+    const coord = makeCoordinator();
+    const readMeta = (key: string) =>
+      (ctx.storage.sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray()[0] as { value: string } | undefined)?.value ?? "";
+    const conv = new Conversation(ctx, {
+      AI: {
+        run: vi.fn(async () => {
+          throw new Error("transient upstream outage");
+        }),
+      },
+      NEURON_COORDINATOR: { getByName: () => coord },
+    } as any);
+    seedSynthesisReady(conv, ctx, 2000);
+
+    const validAi = {
+      version: "v1",
+      privacyVersion: SYNTHESIS_PRIVACY_VERSION,
+      status: "ready",
+      generationMode: "ai",
+      model: SENSEMAKING_MODEL,
+      generatedAt: 1000,
+      mathRevision: 40,
+      lang: "en",
+      overview: { summary: "Valid AI summary", participantContext: "10 clustered.", citedStatementIds: [1] },
+      themes: [{ id: "t1", title: "Theme", description: "Desc", primaryStatementIds: [1], secondaryStatementIds: [], statementIds: [1] }],
+      commonGround: { summary: "Shared", keyPoints: [{ title: "Point", description: "Desc", direction: "agree", citedStatementIds: [1] }] },
+      groupPortraits: [],
+      tensions: [],
+      provenance: {
+        generatedAt: 1000,
+        mathRevision: 40,
+        participantCount: 10,
+        clusteredCount: 10,
+        statementCount: 3,
+        voteCount: 50,
+        groupCount: 2,
+      },
+    };
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "synthesis_data", JSON.stringify(validAi));
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "synthesis_enqueued_revision", "42");
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await conv.processSensemakingJob(42, "job-1", 2000);
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    const stored = JSON.parse(readMeta("synthesis_data"));
+    expect(stored.generationMode).toBe("ai");
+    expect(stored.model).toBe(SENSEMAKING_MODEL);
+    expect(stored.generatedAt).toBe(1000);
+    expect(readMeta("synthesis_pending")).toBe("");
+    expect(readMeta("synthesis_enqueued_revision")).toBe("");
+    expect(readMeta(SYNTHESIS_AI_CLAIM_KEY)).toBe("");
+    const failure = JSON.parse(readMeta("synthesis_failure"));
+    expect(failure.retryAfter).toBe(32_000);
+    expect(failure.reason).toBe("transient_ai_fallback");
+
+    // Calling persistDeterministicReady directly when AI synthesis already cites only approved statements also preserves it
+    const returned = (conv as any).persistDeterministicReady(
+      "en",
+      "標題",
+      {
+        computedAt: 42,
+        nVotes: 50,
+        nParticipantsTotal: 10,
+        nParticipantsClustered: 10,
+        k: 2,
+        groups: [
+          { id: 0, label: "A", size: 5, representative: [], statementStats: [] },
+          { id: 1, label: "B", size: 5, representative: [], statementStats: [] },
+        ],
+        consensus: { agree: [], disagree: [] },
+        statementStats: [],
+        points: [],
+      },
+      [{ sid: 1, text: "s1" }, { sid: 2, text: "s2" }, { sid: 3, text: "s3" }],
+      42,
+      5000,
+    );
+    expect(returned.generationMode).toBe("ai");
+    expect(returned.isStale).toBe(true);
+    expect(JSON.parse(readMeta("synthesis_data")).generatedAt).toBe(1000);
+  });
+
+  it("moderateStatement keeps AI synthesis on pending reject/approve and invalidates only when an approved statement is rejected", async () => {
+    const db = new DatabaseSync(":memory:");
+    const sqlAdapter = {
+      exec(query: string, ...params: unknown[]) {
+        const stmt = db.prepare(query);
+        const bindParams = params.map((p) => (p === undefined ? null : p));
+        const trimmed = query.trim().toUpperCase();
+        const returnsRows =
+          trimmed.startsWith("SELECT") ||
+          trimmed.startsWith("WITH") ||
+          /\bRETURNING\b/i.test(query);
+        if (!returnsRows) {
+          stmt.run(...(bindParams as any[]));
+          return { toArray: () => [], one: () => ({}) };
+        }
+        const rows = stmt.all(...(bindParams as any[])).map((r) => ({ ...r }));
+        return {
+          toArray: () => rows,
+          one: () => {
+            if (rows.length === 0) throw new Error(`Expected one row: ${query}`);
+            return rows[0]!;
+          },
+        };
+      },
+    };
+    const ctx = {
+      storage: {
+        sql: sqlAdapter,
+        transactionSync: <T>(fn: () => T): T => fn(),
+      },
+    } as any;
+    const conv = new Conversation(ctx, {} as any);
+    (conv as any).migrate();
+    const now = Date.now();
+    sqlAdapter.exec(
+      `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      "settings",
+      JSON.stringify({
+        title: "Moderation Synthesis Test",
+        description: "Desc",
+        autoApprove: false,
+        allowSubmissions: true,
+        openData: true,
+        status: "open",
+        altUrl: "",
+      }),
+    );
+    sqlAdapter.exec(
+      `INSERT INTO statements (sid, text, is_seed, status, created_at) VALUES (?, ?, ?, ?, ?)`,
+      1,
+      "Approved statement",
+      1,
+      "approved",
+      now,
+    );
+    sqlAdapter.exec(
+      `INSERT INTO statements (sid, text, is_seed, status, created_at) VALUES (?, ?, ?, ?, ?)`,
+      2,
+      "Pending spam",
+      0,
+      "pending",
+      now,
+    );
+    sqlAdapter.exec(
+      `INSERT INTO statements (sid, text, is_seed, status, created_at) VALUES (?, ?, ?, ?, ?)`,
+      3,
+      "Pending valid",
+      0,
+      "pending",
+      now,
+    );
+    const readMeta = (key: string) =>
+      (sqlAdapter.exec(`SELECT value FROM meta WHERE key = ?`, key).toArray()[0] as { value: string } | undefined)?.value ?? "";
+    const validAi = {
+      version: "v1",
+      privacyVersion: SYNTHESIS_PRIVACY_VERSION,
+      status: "ready",
+      generationMode: "ai",
+      model: SENSEMAKING_MODEL,
+      generatedAt: now,
+      mathRevision: 10,
+      lang: "en",
+      overview: { summary: "Valid AI summary", participantContext: "10", citedStatementIds: [1] },
+      themes: [],
+      commonGround: { summary: "", keyPoints: [] },
+      groupPortraits: [],
+      tensions: [],
+      provenance: {
+        generatedAt: now,
+        mathRevision: 10,
+        participantCount: 10,
+        clusteredCount: 10,
+        statementCount: 1,
+        voteCount: 10,
+        groupCount: 2,
+      },
+    };
+    sqlAdapter.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, "synthesis_data", JSON.stringify(validAi));
+    sqlAdapter.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, "synthesis_enqueued_revision", "10");
+
+    // 1. pending -> rejected leaves synthesis_data and enqueued revision untouched
+    await conv.moderateStatement("", 2, "reject", true);
+    expect(JSON.parse(readMeta("synthesis_data")).generatedAt).toBe(now);
+    expect(readMeta("synthesis_enqueued_revision")).toBe("10");
+
+    // 2. pending -> approved preserves synthesis_data and clears only synthesis_enqueued_revision
+    await conv.moderateStatement("", 3, "approve", true);
+    expect(JSON.parse(readMeta("synthesis_data")).generatedAt).toBe(now);
+    expect(readMeta("synthesis_enqueued_revision")).toBe("");
+
+    // 3. approved -> rejected immediately clears synthesis_data
+    sqlAdapter.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, "synthesis_enqueued_revision", "10");
+    await conv.moderateStatement("", 1, "reject", true);
+    expect(readMeta("synthesis_data")).toBe("");
+    expect(readMeta("synthesis_enqueued_revision")).toBe("");
+  });
+
+  it("auto-upgrades cooldown deterministic fallback after 24h freshness window without re-enqueuing settled revisions", async () => {
+    const { ctx } = convCtx();
+    const conv = new Conversation(ctx, {} as any);
+    ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+      "settings",
+      JSON.stringify({ title: "標題", description: "說明", autoApprove: true }),
+    );
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "conv123456");
+    vi.spyOn(conv as any, "getResults").mockResolvedValue({
+      result: {
+        computedAt: 42,
+        k: 2,
+        nParticipantsClustered: 10,
+        nParticipantsTotal: 10,
+        nVotes: 50,
+        statementStats: [],
+        consensus: { agree: [], disagree: [] },
+        groups: [
+          { id: 0, label: "A", size: 5, representative: [], statementStats: [] },
+          { id: 1, label: "B", size: 5, representative: [], statementStats: [] },
+        ],
+      },
+      you: null,
+    });
+    vi.spyOn(conv, "publicStatements").mockResolvedValue({
+      statements: [{ sid: 1, text: "s1" }, { sid: 2, text: "s2" }, { sid: 3, text: "s3" }],
+    });
+
+    const cooldownDet = {
+      version: "v1",
+      privacyVersion: SYNTHESIS_PRIVACY_VERSION,
+      status: "ready",
+      generationMode: "deterministic",
+      model: DETERMINISTIC_MODEL,
+      generatedAt: 1000,
+      mathRevision: 42,
+      lang: "zh",
+      overview: { summary: "Fallback", participantContext: "10", citedStatementIds: [] },
+      themes: [],
+      commonGround: { summary: "", keyPoints: [] },
+      groupPortraits: [],
+      tensions: [],
+      provenance: {
+        generatedAt: 1000,
+        mathRevision: 42,
+        participantCount: 10,
+        clusteredCount: 10,
+        statementCount: 3,
+        voteCount: 50,
+        groupCount: 2,
+      },
+    };
+    ctx.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "synthesis_data", JSON.stringify(cooldownDet));
+
+    // Inside 24h freshness window: serves deterministic fallback cleanly without enqueue
+    const duringWindow = await conv.checkOrStartSynthesis("conv123456", 5000);
+    expect(duringWindow.needsEnqueue).toBeUndefined();
+    expect(duringWindow.response.status).toBe("ready");
+
+    // Once 24h elapsed without synthesis_enqueued_revision matching 42: enqueues AI upgrade
+    const afterWindow = await conv.checkOrStartSynthesis("conv123456", 1000 + AI_ATTEMPT_WINDOW_MS + 100);
+    expect(afterWindow.needsEnqueue?.sourceRevision).toBe(42);
+  });
+
 });
 
 describe("Workers Cache 策略與標頭排除矩陣", () => {
@@ -1430,10 +1925,10 @@ describe("Workers Cache 策略與標頭排除矩陣", () => {
 
     const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
 
-    // 1. 公開 Info -> 觸發快取 match & put
+    // 1. 公開 Info -> 觸發快取 match & put（瀏覽器 max-age=0，邊緣 s-maxage=10）
     const infoReq = new Request("https://example.com/api/conversations/testconv01");
     const infoRes = await worker.fetch(infoReq, envMock, ctx);
-    expect(infoRes.headers.get("Cache-Control")).toContain("max-age=10");
+    expect(infoRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=10");
     expect(cacheMatchSpy).toHaveBeenCalled();
     expect(cachePutSpy).toHaveBeenCalled();
 
@@ -1443,7 +1938,7 @@ describe("Workers Cache 策略與標頭排除矩陣", () => {
     // 2. /synthesis 帶有任意 query 參數 (例如 ?lang=en&ref=share) -> 快取 key 移除所有 query
     const synthReq = new Request("https://example.com/api/conversations/testconv01/synthesis?lang=en&ref=share");
     const synthRes = await worker.fetch(synthReq, envMock, ctx);
-    expect(synthRes.headers.get("Cache-Control")).toContain("max-age=300");
+    expect(synthRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=300");
 
     const matchedReq = cacheMatchSpy.mock.calls[0][0] as Request;
     expect(matchedReq.url).toBe("https://example.com/api/conversations/testconv01/synthesis");
@@ -1615,6 +2110,166 @@ describe("Workers Cache 策略與標頭排除矩陣", () => {
       expect(cacheMatchSpy).not.toHaveBeenCalled();
       expect(cachePutSpy).not.toHaveBeenCalled();
       expect(stubMock.publicInfo).toHaveBeenCalled();
+    }
+  });
+
+  it("即時審議公開 JSON 端點回傳 max-age=0 + s-maxage=N（無 SWR）並仍寫入邊緣快取", async () => {
+    let synthPayload: Record<string, unknown> = { status: "ready", isStale: false, generatedAt: 1000 };
+    const stubMock = {
+      isConversation: vi.fn().mockResolvedValue(true),
+      publicInfo: vi.fn().mockResolvedValue({ id: "testconv01", title: "Title" }),
+      publicStatements: vi.fn().mockResolvedValue({ statements: [] }),
+      getResults: vi.fn().mockResolvedValue({ result: { nParticipantsClustered: 5 } }),
+      checkOrStartSynthesis: vi.fn().mockImplementation(async () => ({ response: synthPayload })),
+    };
+    const envMock = {
+      CONVERSATION: { getByName: vi.fn().mockReturnValue(stubMock) },
+    } as any;
+    const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
+
+    const checks: Array<{ path: string; expected: string; setup?: () => void }> = [
+      { path: "/api/conversations/testconv01", expected: "public, max-age=0, s-maxage=10" },
+      { path: "/api/conversations/testconv01/statements-public", expected: "public, max-age=0, s-maxage=30" },
+      { path: "/api/conversations/testconv01/results", expected: "public, max-age=0, s-maxage=15" },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=300",
+        setup: () => {
+          synthPayload = { status: "ready", isStale: false, generatedAt: 1000 };
+        },
+      },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=3",
+        setup: () => {
+          synthPayload = { status: "ready", isStale: true, refreshPending: true, generatedAt: 1000 };
+        },
+      },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=3",
+        setup: () => {
+          synthPayload = { status: "pending" };
+        },
+      },
+      {
+        path: "/api/conversations/testconv01/synthesis",
+        expected: "public, max-age=0, s-maxage=60",
+        setup: () => {
+          synthPayload = { status: "insufficient", reason: "Not enough votes" };
+        },
+      },
+    ];
+
+    for (const c of checks) {
+      c.setup?.();
+      cacheMatchSpy.mockClear();
+      cachePutSpy.mockClear();
+      const res = await worker.fetch(new Request(`https://example.com${c.path}`), envMock, ctx);
+      expect(res.status).toBe(200);
+      const cc = res.headers.get("Cache-Control");
+      expect(cc).toBe(c.expected);
+      expect(cc).not.toContain("stale-while-revalidate");
+      expect(cacheMatchSpy).toHaveBeenCalledTimes(1);
+      expect(cachePutSpy).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("邊緣快取 HIT 還原原始 Cache-Control（抵抗 Cloudflare zone 預設 4 小時 max-age=14400 覆寫）且不外洩內部標頭", async () => {
+    const stubMock = {
+      isConversation: vi.fn().mockResolvedValue(true),
+      getResults: vi.fn().mockResolvedValue({ result: { nParticipantsClustered: 12 } }),
+    };
+    const envMock = {
+      CONVERSATION: { getByName: vi.fn().mockReturnValue(stubMock) },
+    } as any;
+    const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
+
+    const missRes = await worker.fetch(new Request("https://example.com/api/conversations/testconv01/results"), envMock, ctx);
+    expect(missRes.status).toBe(200);
+    expect(missRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=15");
+    expect(missRes.headers.get("X-Pocket-Polis-CC")).toBeNull();
+    expect(cachePutSpy).toHaveBeenCalledTimes(1);
+
+    const storedCopy = cachePutSpy.mock.calls[0][1] as Response;
+    expect(storedCopy.headers.get("X-Pocket-Polis-CC")).toBe("public, max-age=0, s-maxage=15");
+
+    const cfInflatedHit = new Response(await storedCopy.text(), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=14400, s-maxage=15",
+        "CF-Cache-Status": "HIT",
+        Age: "4",
+        "X-Pocket-Polis-CC": storedCopy.headers.get("X-Pocket-Polis-CC")!,
+      },
+    });
+    cacheMatchSpy.mockResolvedValueOnce(cfInflatedHit);
+
+    const hitRes = await worker.fetch(new Request("https://example.com/api/conversations/testconv01/results"), envMock, ctx);
+    expect(hitRes.status).toBe(200);
+    expect(hitRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=15");
+    expect(hitRes.headers.get("X-Pocket-Polis-CC")).toBeNull();
+    expect(hitRes.headers.get("CF-Cache-Status")).toBe("HIT");
+    expect(hitRes.headers.get("Age")).toBe("4");
+    expect(stubMock.getResults).toHaveBeenCalledTimes(1);
+
+    const legacyInflatedHit = new Response(JSON.stringify({ result: { nParticipantsClustered: 12 } }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=14400, s-maxage=300",
+        "CF-Cache-Status": "HIT",
+      },
+    });
+    cacheMatchSpy.mockResolvedValueOnce(legacyInflatedHit);
+
+    const legacyHitRes = await worker.fetch(new Request("https://example.com/api/conversations/testconv01/synthesis"), envMock, ctx);
+    expect(legacyHitRes.status).toBe(200);
+    expect(legacyHitRes.headers.get("Cache-Control")).toBe("public, max-age=0, s-maxage=300");
+  });
+
+  it("大小寫混合的頁面路徑一律 301 轉址至小寫正則路徑（保留查詢字串、管理頁 no-store、非頁面路由維持 404/405）", async () => {
+    const envMock = {
+      CONVERSATION: { getByName: vi.fn() },
+      ASSETS: { fetch: vi.fn() },
+    } as any;
+    const ctx = { waitUntil: (p: Promise<unknown>) => p } as any;
+
+    const cases: Array<{ url: string; method?: string; location: string; cacheControl: string }> = [
+      { url: "https://example.com/C/MMJAN4NHOG", location: "/c/mmjan4nhog", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/c/MMJAN4NHOG?lang=zh-TW", location: "/c/mmjan4nhog?lang=zh-TW", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/R/MMJAN4NHOG?present=1", location: "/r/mmjan4nhog?present=1", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/A/MMJAN4NHOG", location: "/a/mmjan4nhog", cacheControl: "no-store, no-cache, must-revalidate" },
+      { url: "https://example.com/EN", location: "/en", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/EXPLORE", location: "/explore", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/GUIDE", location: "/guide", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/EN/GUIDE", location: "/en/guide", cacheControl: "public, max-age=300" },
+      { url: "https://example.com/C/MMJAN4NHOG", method: "HEAD", location: "/c/mmjan4nhog", cacheControl: "public, max-age=300" },
+    ];
+
+    for (const tc of cases) {
+      const res = await worker.fetch(new Request(tc.url, { method: tc.method ?? "GET" }), envMock, ctx);
+      expect(res.status).toBe(301);
+      expect(res.headers.get("Location")).toBe(tc.location);
+      expect(res.headers.get("Cache-Control")).toBe(tc.cacheControl);
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    }
+
+    expect(envMock.ASSETS.fetch).not.toHaveBeenCalled();
+    expect(envMock.CONVERSATION.getByName).not.toHaveBeenCalled();
+
+    const postUpper = await worker.fetch(new Request("https://example.com/C/MMJAN4NHOG", { method: "POST" }), envMock, ctx);
+    expect(postUpper.status).toBe(405);
+
+    for (const badUrl of [
+      "https://example.com/C/INVALID",
+      "https://example.com/WP-CONFIG.PHP",
+      "https://example.com/api/conversations/MMJAN4NHOG",
+    ]) {
+      const res = await worker.fetch(new Request(badUrl), envMock, ctx);
+      expect(res.status).toBe(404);
     }
   });
 });

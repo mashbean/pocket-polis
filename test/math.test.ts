@@ -163,11 +163,16 @@ describe("computeMath 整條管線", () => {
     expect(gx.statementStats?.find((s) => s.sid === 1)?.agrees).toBe(20);
     expect(gx.statementStats?.find((s) => s.sid === 5)?.disagrees).toBe(20);
 
-    // 共識：s9 應該是同意方向的第一名
+    // 共識：s9 應該是同意方向的第一名，且帶 k-匿名 minGroupProb
     expect(publicResult.consensus.agree.length).toBeGreaterThan(0);
     expect(publicResult.consensus.agree[0]!.sid).toBe(9);
+    expect(publicResult.consensus.agree[0]!.minGroupProb).toBeCloseTo(21 / 22, 4);
     // 對立句不該出現在共識清單
     for (const c of publicResult.consensus.agree) expect(c.sid).toBe(9);
+    // DiverseBJR 多元張力光譜：覆蓋兩大陣營且不含共識句 s9
+    expect(publicResult.diverseTensions).not.toBeNull();
+    expect(publicResult.diverseTensions!.stances.some((s) => s.sid === 9)).toBe(false);
+    expect(publicResult.diverseTensions!.coveredCount).toBe(40);
   });
 
   it("同輸入重算結果一致（決定性）", () => {
@@ -272,5 +277,130 @@ describe("privacySafeMathResult（k-匿名）", () => {
       const residual = s.seen - cells.reduce((a, c) => a + c.seen, 0);
       expect(residual === 0 || residual >= k || cells.length === 0).toBe(true);
     }
+  });
+
+  it("當納入分群者低於 k-匿名下限時隱藏 pcaModel 以避免外洩少數人的平均值向量", () => {
+    const baseModel = {
+      sids: [1, 2],
+      colMeans: [0.5, -0.5],
+      comp1: [1, 0],
+      comp2: [0, 1],
+      groupCenters: [[0, 0]] as [number, number][],
+    };
+    const safeEnough = privacySafeMathResult({
+      computedAt: 1,
+      nParticipantsTotal: 5,
+      nParticipantsClustered: MIN_GROUP_STATS_SIZE,
+      nVotes: 6,
+      nStatements: 2,
+      inclusionThreshold: 2,
+      k: 1,
+      silhouette: null,
+      points: [],
+      groups: [],
+      consensus: { agree: [], disagree: [] },
+      statementStats: [],
+      pcaModel: baseModel,
+    });
+    expect(safeEnough.pcaModel).toEqual(baseModel);
+
+    const tooSmall = privacySafeMathResult({
+      computedAt: 1,
+      nParticipantsTotal: 2,
+      nParticipantsClustered: MIN_GROUP_STATS_SIZE - 1,
+      nVotes: 4,
+      nStatements: 2,
+      inclusionThreshold: 2,
+      k: 1,
+      silhouette: null,
+      points: [],
+      groups: [],
+      consensus: { agree: [], disagree: [] },
+      statementStats: [],
+      pcaModel: baseModel,
+    });
+    expect(tooSmall.pcaModel).toBeUndefined();
+  });
+
+  it("diverseTensions 在 computeMath 預先排除未分群餘數 1..k-1 陳述，且 privacySafeMathResult 守住 coveredCount >= max(supportCount)", () => {
+    const votes: VoteRow[] = [];
+    const sids = [1, 2, 3, 4];
+    for (let i = 0; i < 12; i++) {
+      const pid = `c${i}`;
+      const half = i < 6;
+      votes.push(
+        { pid, sid: 1, value: half ? 1 : -1 },
+        { pid, sid: 2, value: half ? -1 : 1 },
+        { pid, sid: 3, value: i % 2 === 0 ? 1 : -1 },
+        { pid, sid: 4, value: 1 },
+      );
+    }
+    votes.push({ pid: "unclustered-1", sid: 1, value: 1 });
+
+    const { publicResult } = computeMath({
+      conversationId: "pr13-diverse-residual-safe",
+      votes,
+      statementIds: sids,
+      computedAt: 1000,
+    });
+    expect(publicResult.diverseTensions).not.toBeNull();
+    expect(publicResult.diverseTensions!.stances.map((s) => s.sid)).not.toContain(1);
+
+    const safeFromCompute = privacySafeMathResult(publicResult);
+    expect(safeFromCompute.diverseTensions!.stances.map((s) => s.sid)).not.toContain(1);
+
+    const strippedSafe = privacySafeMathResult({
+      computedAt: 1,
+      nParticipantsTotal: 415,
+      nParticipantsClustered: 414,
+      nVotes: 1000,
+      nStatements: 3,
+      inclusionThreshold: 1,
+      k: 2,
+      silhouette: 0.5,
+      points: [],
+      groups: [
+        {
+          id: 0, label: "A", size: 207, center: [1, 0], representative: [],
+          statementStats: [
+            { sid: 1, agrees: 120, disagrees: 50, passes: 0, seen: 170 },
+            { sid: 2, agrees: 120, disagrees: 50, passes: 0, seen: 170 },
+            { sid: 3, agrees: 20, disagrees: 120, passes: 0, seen: 140 },
+          ],
+        },
+        {
+          id: 1, label: "B", size: 207, center: [-1, 0], representative: [],
+          statementStats: [
+            { sid: 1, agrees: 110, disagrees: 62, passes: 0, seen: 172 },
+            { sid: 2, agrees: 84, disagrees: 85, passes: 0, seen: 169 },
+            { sid: 3, agrees: 20, disagrees: 178, passes: 0, seen: 198 },
+          ],
+        },
+      ],
+      consensus: { agree: [], disagree: [] },
+      statementStats: [
+        { sid: 1, agrees: 231, disagrees: 112, passes: 0, seen: 343 },
+        { sid: 2, agrees: 204, disagrees: 135, passes: 0, seen: 339 },
+        { sid: 3, agrees: 40, disagrees: 298, passes: 0, seen: 338 },
+      ],
+      diverseTensions: {
+        method: "diverse-bjr-bipolar",
+        targetK: 5,
+        epsilon: 0.55,
+        nParticipants: 414,
+        minSeen: 20,
+        coveredCount: 367,
+        coverageRatio: 0.8865,
+        minPairwiseDistance: 0.65,
+        stances: [
+          { sid: 1, direction: "agree", supportCount: 230, supportShare: 0.5556, newlyCovered: 230, seen: 342, agrees: 230, disagrees: 112, passes: 0 },
+          { sid: 2, direction: "agree", supportCount: 204, supportShare: 0.4928, newlyCovered: 80, seen: 339, agrees: 204, disagrees: 135, passes: 0 },
+          { sid: 3, direction: "disagree", supportCount: 143, supportShare: 0.3454, newlyCovered: 15, seen: 338, agrees: 195, disagrees: 143, passes: 0 },
+        ],
+      },
+    });
+    expect(strippedSafe.diverseTensions!.stances.map((s) => s.sid)).toEqual([2, 3]);
+    expect(strippedSafe.diverseTensions!.coveredCount).toBe(204);
+    expect(strippedSafe.diverseTensions!.coverageRatio).toBeCloseTo(204 / 414);
   });
 });
