@@ -38,6 +38,7 @@
 ### 5. 跨群共識（`repness.ts`）
 
 - Group-aware consensus：對每陳述、每方向，metric ＝ **各群** `(succ_g+1)/(seen_g+2)` 的**乘積**——任何一群不買單，分數就垮。
+- 入選門檻另要求該陳述至少被 `max(3, ceil(0.1n))` 名已分群參與者看過（`n` 為已分群參與者數），未達者不列入共識清單。
 - 另要求全體單比例檢定 `probTest > 1.2816`。同意與不同意各取前 5。
 
 ### 5b. 橋接排序（`bridging.ts`）
@@ -79,6 +80,7 @@ Community Notes／Agora 那一類 bridging-based ranking 的單因子版：`r_ij
    - **分歧張力集**：納入各群代表性陳述與跨群同意率極差 $\ge 35\%$ 之陳述；依跨群同意率極大差距排序，代表性/SID tie-break，上限 24 筆。
    - **隱私安全版結果（`privacySafeMathResult`，k = 3）**：公開 `/results` 與 AI／確定性綜整的輸入一律是同一份隱私安全版，完整版只留在 DO 的 `mathCache`。三層規則：(1) 群下限——見下；(2) 逐格下限——群 ≥ k 時某陳述在該群的 `seen` 仍可能是 1～2，任一群格 `seen < k` 即整列（該陳述所有群的格子）抑制；(3) 互補差分——全體 `statementStats` 減去已公佈群格的餘數（未分群者＋被抑制格）必須為 0 或 ≥ k，否則整列抑制。於是每個可公佈或可推導的池子都 ≥ k。代表性陳述自帶 `nSeen`，`nSeen < k` 者亦移除。
    - **小群 k-匿名（可報告群）**：人數低於 `MIN_GROUP_STATS_SIZE = 3` 的群體（k-means 可能產出 1～2 人群）不可報告：公開 `/results` 以 `redactSmallGroupStats` 移除其 `statementStats` 與 `representative`（代表性陳述對每群至少退而取一句，單人群的代表性方向就是那個人的投票）並標記 `statsRedacted`；證據池、共識排序、Prompt 的群體對比與群體畫像、AI 與確定性群體畫像、張力可指名的群體，一律只含可報告群。小群只以位置與人數出現在意見地圖上。規則生效前已快取的綜整於回傳時以 `dropUnreportableGroups` 依目前分群移除小群畫像與指名小群的張力，不重新生成。
+   - **小群抑制時的差分防護（`privacySafeMathResult`）**：任一群人數小於 3 時，consensus 的 `prob`／`metric`／`probTest` 改以可報告群重算，差分只能得到可報告群自身的資訊；bridging 的 `seen`／`agrees`／`disagrees` 一律改用已公開的全體總計。若某陳述的未分群觀測者餘數為 1 或 2，其 consensus `prob`／`probTest` 改以全體總計計算（`metric` 依既有設計保留）。
    - **張力配對證據**：引用的陳述必須真的區分被指名的「這一對」群體——兩群皆有觀測且同意率極差 $\ge 35\%$；或恰好只有兩個可報告群時，為其中一群的代表性陳述（out-group 即另一群）。三群以上時 A 的代表性陳述可能只是 A 與 C 不同、A/B 其實一致，因此不足以指名 A/B。確定性 fallback 不預設最大兩群，而是對每一對可報告群取符合上述規則的證據（依極差排序、最多 4 筆），選證據最多的一對；無證據則不產生張力。
 4. **嚴格引用審議綜整（Cited Synthesis）**：
    - `max_tokens: 4096`，system+user ≤ 48,000 UTF-8 bytes。

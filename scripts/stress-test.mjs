@@ -33,6 +33,7 @@ async function timed(bucket, fn) {
 async function api(path, { method = "GET", body, token } = {}) {
   const response = await fetch(BASE + path, {
     method,
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),

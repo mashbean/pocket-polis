@@ -1,6 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { computeMath, privacySafeMathResult } from "./math/pipeline";
 import { csvEscape, formatCommentsCsv, formatTttcCsv } from "./export";
+import {
+  clampUtf16Clean,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_STATEMENT_LENGTH,
+  MAX_TITLE_LENGTH,
+  sanitizeStatementInput,
+} from "./cache";
 import type { MathResult, OpinionPoint, VoteRow, VoteValue } from "./math/types";
 import {
   AI_ATTEMPT_WINDOW_MS,
@@ -71,7 +78,6 @@ export interface NextStatement {
 }
 
 const MAX_STATEMENTS = 800;
-const MAX_STATEMENT_LENGTH = 280;
 
 // ---- 免費額度友善的節流參數 ----
 // （Cloudflare 免費方案：每天 10 萬請求、SQLite 讀 500 萬列／寫 10 萬列。
@@ -293,14 +299,23 @@ export class Conversation extends DurableObject<Env> {
     now: number,
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (this.getMeta("id") !== null) return { ok: false, error: "already initialized" };
+    const cleanTitle = clampUtf16Clean(sanitizeStatementInput(settings.title), MAX_TITLE_LENGTH);
+    const sanitizedSettings: ConversationSettings = {
+      ...settings,
+      title: cleanTitle || "Untitled",
+      description: clampUtf16Clean(
+        sanitizeStatementInput(settings.description ?? "", { preserveLineBreaks: true }),
+        MAX_DESCRIPTION_LENGTH,
+      ),
+    };
     this.setMeta("id", id);
-    this.setMeta("settings", JSON.stringify(settings));
+    this.setMeta("settings", JSON.stringify(sanitizedSettings));
     this.setMeta("adminTokenHash", adminTokenHash);
     this.setMeta("createdAt", String(now));
     this.setMeta("revision", "0");
     this.setMeta("participantCount", "0");
     for (const text of seedStatements) {
-      const trimmed = text.trim().slice(0, MAX_STATEMENT_LENGTH);
+      const trimmed = clampUtf16Clean(sanitizeStatementInput(text), MAX_STATEMENT_LENGTH);
       if (!trimmed) continue;
       this.sql().exec(
         `INSERT INTO statements (text, submitter_pid, status, is_seed, created_at) VALUES (?, NULL, 'approved', 1, ?)`,
@@ -500,7 +515,7 @@ export class Conversation extends DurableObject<Env> {
     if (!settings) return { ok: false, error: "not found" };
     if (settings.status !== "open") return { ok: false, error: "conversation closed" };
     if (!settings.allowSubmissions) return { ok: false, error: "submissions disabled" };
-    const trimmed = text.trim();
+    const trimmed = sanitizeStatementInput(text);
     if (!trimmed) return { ok: false, error: "empty statement" };
     if (trimmed.length > MAX_STATEMENT_LENGTH) {
       return { ok: false, error: `statement too long (max ${MAX_STATEMENT_LENGTH})` };
@@ -558,7 +573,15 @@ export class Conversation extends DurableObject<Env> {
       if (liveVotes !== cache.publicResult.nVotes) stale = true;
     }
 
-    if (stale) {
+    const liveStatements = Number(
+      this.sql().exec(`SELECT COUNT(*) AS n FROM statements WHERE status = 'approved'`).one().n,
+    );
+    // L05-F2: never serve a pre-moderation snapshot when the approved set shrank.
+    const approvedShrunk = Boolean(cache && liveStatements < cache.publicResult.nStatements);
+
+    if (approvedShrunk) {
+      fresh = this.recompute(id, now);
+    } else if (stale) {
       const lastAt = Number(this.getMeta("mathComputedAt") ?? "0");
       const minInterval = mathMinIntervalMs(cache?.publicResult.nVotes ?? 0);
       if (cache && now - lastAt < minInterval) {
@@ -1136,7 +1159,7 @@ export class Conversation extends DurableObject<Env> {
     trusted = false,
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (!trusted && !(await this.verifyAdmin(token))) return { ok: false, error: "unauthorized" };
-    const trimmed = text.trim();
+    const trimmed = sanitizeStatementInput(text);
     if (!trimmed || trimmed.length > MAX_STATEMENT_LENGTH) {
       return { ok: false, error: "invalid statement" };
     }
@@ -1161,10 +1184,20 @@ export class Conversation extends DurableObject<Env> {
   ): Promise<{ ok: true; settings: ConversationSettings } | { ok: false; error: string }> {
     if (!trusted && !(await this.verifyAdmin(token))) return { ok: false, error: "unauthorized" };
     const current = this.settings()!;
+    const nextTitle =
+      typeof patch.title === "string"
+        ? clampUtf16Clean(sanitizeStatementInput(patch.title), MAX_TITLE_LENGTH)
+        : current.title;
+    if (typeof patch.title === "string" && !nextTitle) {
+      return { ok: false, error: "title is required" };
+    }
+    const nextDescription =
+      typeof patch.description === "string"
+        ? clampUtf16Clean(sanitizeStatementInput(patch.description, { preserveLineBreaks: true }), MAX_DESCRIPTION_LENGTH)
+        : current.description;
     const next: ConversationSettings = {
-      title: typeof patch.title === "string" && patch.title.trim() ? patch.title.trim().slice(0, 120) : current.title,
-      description:
-        typeof patch.description === "string" ? patch.description.trim().slice(0, 2000) : current.description,
+      title: nextTitle,
+      description: nextDescription,
       autoApprove: typeof patch.autoApprove === "boolean" ? patch.autoApprove : current.autoApprove,
       allowSubmissions:
         typeof patch.allowSubmissions === "boolean" ? patch.allowSubmissions : current.allowSubmissions,
@@ -1245,14 +1278,21 @@ export class Conversation extends DurableObject<Env> {
     return formatTttcCsv(rows);
   }
 
-  /** 長格式投票匯出。參與者以加入順序匿名化為 p1、p2⋯，不輸出 pid。 */
+  /** 長格式投票匯出。參與者以加入順序匿名化為 p1、p2⋯，不輸出 pid。非管理者只匯出已核准陳述上的投票（X03-F4）。 */
   async exportVotesCsv(token: string | null, trusted = false): Promise<string | null> {
     if (!(await this.canExport(token, trusted))) return null;
+    const isAdmin = trusted || (token !== null && (await this.verifyAdmin(token)));
     const rows = this.sql()
       .exec(
-        `SELECT p.seq, v.sid, v.value, v.updated_at FROM votes v
-         JOIN participants p ON p.pid = v.pid
-         ORDER BY p.seq, v.sid`,
+        isAdmin
+          ? `SELECT p.seq, v.sid, v.value, v.updated_at FROM votes v
+             JOIN participants p ON p.pid = v.pid
+             ORDER BY p.seq, v.sid`
+          : `SELECT p.seq, v.sid, v.value, v.updated_at FROM votes v
+             JOIN participants p ON p.pid = v.pid
+             JOIN statements s ON s.sid = v.sid
+             WHERE s.status = 'approved'
+             ORDER BY p.seq, v.sid`,
       )
       .toArray();
     const header = "participant,statement_id,vote,updated_at";

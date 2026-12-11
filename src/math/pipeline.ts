@@ -2,9 +2,10 @@ import { bridgingRank } from "./bridging";
 import { buildMatrix, inclusionThreshold } from "./matrix";
 import { chooseGroups } from "./kmeans";
 import { powerPCA, projectParticipants } from "./pca";
-import { consensusStatements, representativeStatements } from "./repness";
+import { consensusStatements, propTest, representativeStatements } from "./repness";
 import { hashSeed, mulberry32 } from "./rng";
 import type {
+  ConsensusStatement,
   GroupResult,
   MathResult,
   OpinionPoint,
@@ -137,11 +138,25 @@ export const MIN_GROUP_STATS_SIZE = 3;
  *    不會單獨成為餘數；再要求餘數的 seen 為 0 或 >= k，否則同樣整列抑制。於是每個可公佈或可推導的
  *    池子都 >= k。
  * 代表性陳述亦套用逐格下限（nSeen < k 者移除），因其自帶 nSuccess / nSeen。
+ * 4. 差分通道（X03-F3 / G01-F3）：bridging 與 consensus 原只彙總已分群者。
+ *    - 若有群被抑制（size < k），consensus 改以可報告群重算（無可報告群格時該條目移除）。
+ *    - bridging 的 counts 一律改用已公開的全體 totals（保留 score / polarity）。
+ *    - 任一陳述的未分群餘數為 1..k-1 時，consensus 條目改以全體 totals 重算 prob / probTest（保留 metric）。
  */
 export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SIZE): MathResult {
   const totals = new Map(result.statementStats.map((s) => [s.sid, s]));
   const reportable = result.groups.filter((g) => g.size >= k && Array.isArray(g.statementStats));
   const cellOf = (g: GroupResult, sid: number) => g.statementStats?.find((s) => s.sid === sid);
+
+  // 未分群餘數（G01-F3）：全體 seen 減去所有群格 seen 之和（可報告與否皆計）。
+  const isResidualSafe = (sid: number): boolean => {
+    const total = totals.get(sid);
+    if (!total) return false;
+    let clusteredSeen = 0;
+    for (const g of result.groups) clusteredSeen += cellOf(g, sid)?.seen ?? 0;
+    const residual = total.seen - clusteredSeen;
+    return residual === 0 || residual >= k;
+  };
 
   // 決定每個陳述是否可公佈群格（整列規則）
   const publishableSids = new Set<number>();
@@ -164,8 +179,62 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
     publishableSids.add(sid);
   }
 
+  const hasSuppressedGroup = result.groups.some((g) => g.size < k);
+
+  const recomputeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] => {
+    if (!hasSuppressedGroup) return list;
+    const out: ConsensusStatement[] = [];
+    for (const c of list) {
+      if (reportable.length === 0 || !publishableSids.has(c.sid)) continue;
+      let succ = 0;
+      let seen = 0;
+      let metric = 1;
+      let ok = true;
+      for (const g of reportable) {
+        const cell = cellOf(g, c.sid);
+        if (!cell) {
+          ok = false;
+          break;
+        }
+        const s = c.direction === "agree" ? cell.agrees : cell.disagrees;
+        succ += s;
+        seen += cell.seen;
+        metric *= (s + 1) / (cell.seen + 2);
+      }
+      if (!ok) continue;
+      out.push({ ...c, prob: (succ + 1) / (seen + 2), probTest: propTest(succ, seen), metric });
+    }
+    out.sort((a, b) => b.metric - a.metric || a.sid - b.sid);
+    return out;
+  };
+
+  const totalsBasedConsensus = (list: ConsensusStatement[]): ConsensusStatement[] =>
+    list.map((c) => {
+      if (isResidualSafe(c.sid)) return c;
+      const total = totals.get(c.sid);
+      if (!total) return c;
+      const succ = c.direction === "agree" ? total.agrees : total.disagrees;
+      return { ...c, prob: (succ + 1) / (total.seen + 2), probTest: propTest(succ, total.seen) };
+    });
+
+  const safeBridging = (() => {
+    if (!result.bridging) return result.bridging;
+    const statements = [];
+    for (const s of result.bridging.statements) {
+      const total = totals.get(s.sid);
+      if (!total) continue;
+      statements.push({ ...s, seen: total.seen, agrees: total.agrees, disagrees: total.disagrees });
+    }
+    return { ...result.bridging, statements };
+  })();
+
   return {
     ...result,
+    bridging: safeBridging,
+    consensus: {
+      agree: totalsBasedConsensus(recomputeConsensus(result.consensus.agree)),
+      disagree: totalsBasedConsensus(recomputeConsensus(result.consensus.disagree)),
+    },
     groups: result.groups.map((g) => {
       if (g.size < k) {
         const { statementStats: _omit, ...rest } = g;
