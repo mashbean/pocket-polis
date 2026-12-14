@@ -20,11 +20,37 @@
 <main class="report-main">
   <nav class="site-nav compact">
     <a class="wordmark" href="/" id="home-link"><img src="/logo.png" alt="Pocket Polis logo">Pocket Polis <span class="zh" data-i18n="nav.zhName">口袋審議</span></a>
+    <button type="button" class="pill-toggle present-toggle" id="present-mode-toggle" aria-pressed="false" data-i18n="r.presentMode">簡報模式</button>
     <span class="lang-switch" id="lang-switch"></span>
   </nav>
+  <section id="present-hud" class="present-hud hidden" aria-label="Presenter controls">
+    <div class="present-hud-top">
+      <div class="present-brand">
+        <div id="present-title" class="present-title" dir="auto"></div>
+        <div id="present-kpis" class="present-kpis"></div>
+      </div>
+      <div class="present-actions">
+        <div class="present-stepper" role="group" aria-label="Step navigation">
+          <button type="button" class="present-btn" id="present-prev"><span class="rtl-flip" aria-hidden="true">←</span> <span data-i18n="r.presentPrev">上一步</span></button>
+          <span id="present-step-label" class="present-step-label"></span>
+          <button type="button" class="present-btn" id="present-next"><span data-i18n="r.presentNext">下一步</span> <span class="rtl-flip" aria-hidden="true">→</span></button>
+        </div>
+        <button type="button" class="present-btn" id="present-refresh" aria-label="Refresh">↻</button>
+        <button type="button" class="present-btn" id="present-theme-toggle" data-i18n="r.presentDark">深色</button>
+        <button type="button" class="present-btn" id="present-exit" data-i18n="r.exitPresentMode">退出簡報模式</button>
+      </div>
+    </div>
+    <div class="present-stages" role="tablist" aria-label="Broadcast stages">
+      <button type="button" class="stage-pill" role="tab" data-stage="map" aria-selected="true"><span class="stage-key">1</span> <span data-i18n="r.stageMap">意見地圖</span></button>
+      <button type="button" class="stage-pill" role="tab" data-stage="tensions" aria-selected="false"><span class="stage-key">2</span> <span data-i18n="r.stageTensions">張力與提問</span></button>
+      <button type="button" class="stage-pill" role="tab" data-stage="bridging" aria-selected="false"><span class="stage-key">3</span> <span data-i18n="r.stageBridging">橋接排序</span></button>
+      <button type="button" class="stage-pill" role="tab" data-stage="summary" aria-selected="false"><span class="stage-key">4</span> <span data-i18n="r.stageSummary">重點綜整</span></button>
+      <button type="button" class="stage-pill" role="tab" data-stage="all" aria-selected="false"><span class="stage-key">5</span> <span data-i18n="r.stageAll">全部意見</span></button>
+    </div>
+  </section>
   <h1 id="conv-title" data-i18n="app.loading">載入中⋯</h1>
   <p id="conv-description" class="muted"></p>
-  <p class="notice hidden" id="alt-banner"><a id="alt-link" href="#" data-i18n="app.altBanner">這場討論有另一個語言版本，點此前往</a> →</p>
+  <p class="notice hidden" id="alt-banner"><a id="alt-link" href="#" data-i18n="app.altBanner">這場討論有另一個語言版本，點此前往</a> <span class="rtl-flip" aria-hidden="true">→</span></p>
   <p id="load-error" class="error hidden"></p>
 
   <div class="stats-row" id="stats-row"></div>
@@ -50,11 +76,15 @@
   <section class="report-section" id="map-section" aria-labelledby="map-title">
     <h2 id="map-title" data-i18n="r.mapTitle">意見地圖</h2>
     <p class="muted" data-i18n="r.mapHint">每個點是一位參與者：投票越相似的人靠得越近，顏色代表想法相近的群。投票數還不夠的參與者暫時不會出現。</p>
+    <p class="muted live-map-hint" data-i18n="m.interactHint">點選群組查看該群摘要；回到「罕見共識」可同時瀏覽跨群共識與多元張力。</p>
     <div class="map-and-groups">
       <div class="map-panel">
-        <div id="map-container"></div>
-        <div class="legend" id="legend"></div>
-        <p class="muted hidden" id="you-note" data-i18n="r.youNote">標著「你」的深色圓點，就是你的位置。</p>
+        <div class="map-visual-col">
+          <div id="map-container"></div>
+          <p class="muted map-footnote hidden" id="map-downsampled-note"></p>
+          <div class="legend interactive-legend" id="legend" role="group"></div>
+        </div>
+        <div id="map-inspector" aria-live="polite"></div>
       </div>
       <div class="group-summary">
         <h3 data-i18n="r.groupsTitle">各群在意什麼</h3>
@@ -71,23 +101,25 @@
     </summary>
     <section id="insights-section" aria-labelledby="insights-title">
       <h2 id="insights-title" data-i18n="r.consensusTensionTitle">共識、張力與推進問題</h2>
-      <div class="sub-section">
+      <div class="sub-section" id="common-ground-sub">
         <h3 data-i18n="r.commonGroundSubtitle">跨群共識與共同價值</h3>
         <p class="muted" data-i18n="r.consensusHint">每一群都傾向同一邊的意見，也就是立場不同的人仍然共享的看法。</p>
         <div id="common-ground-container"></div>
         <div class="card" id="consensus-container"></div>
       </div>
-      <div class="sub-section">
+      <div class="sub-section" id="bridging-sub">
         <h3 data-i18n="r.bridgingSubtitle">橋接排序</h3>
         <p class="muted" data-i18n="r.bridgingHint">扣掉立場軸之後仍然被同意的陳述排在前面：同樣的同意率，被單一陣營撐起來的會往後掉。方法與 Community Notes、Agora 的 bridging-based ranking 同源。</p>
         <div class="card" id="bridging-container"></div>
       </div>
-      <div class="sub-section">
+      <div class="sub-section" id="tensions-sub">
         <h3 data-i18n="r.tensionsSubtitle">群間分歧與推進對話提問</h3>
         <p class="muted" data-i18n="r.tensionsHint">立場差異最顯著的張力所在，以及有助於促進共識的對話切入點。</p>
+        <div id="diverse-tensions-present" class="diverse-tensions-present"></div>
+        <div id="tensions-pager" class="tensions-pager hidden"></div>
         <div id="tensions-container"></div>
       </div>
-      <div class="sub-section">
+      <div class="sub-section" id="portraits-sub">
         <h3 data-i18n="r.groupPortraitsTitle">各群視角畫像</h3>
         <div id="group-portraits-container"></div>
       </div>
@@ -124,6 +156,7 @@
     <p class="muted"><span data-i18n="r.exportNote">與 pol.is 報告頁匯出的 comments.csv 同格式，可直接上傳到 AI 意見綜整工具；作者欄以流水號匿名化。</span> <a href="https://make.vtaiwan.tw/" target="_blank" rel="noopener" data-i18n="r.exportSensemaker">試試 vTaiwan Sensemaker →</a></p>
     <p class="muted"><span data-i18n="r.exportWorkbenchNote">statements.csv 與 votes.csv 是 delib 資料工作台的輸入，可在瀏覽器內驗證後轉成 TTTC 或 Agora 格式，或整理成公開成果收據。</span> <a href="https://delib.mashbean.net/integrations/pocket-polis-data" target="_blank" rel="noopener" data-i18n="r.exportWorkbench">delib 資料工作台 →</a></p>
   </details>
+  <div id="statement-spotlight" class="statement-spotlight hidden" role="dialog" aria-modal="true" aria-labelledby="spotlight-quote"></div>
 </main>
 <footer>
   <div class="inner report-main">

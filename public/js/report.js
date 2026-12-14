@@ -1,5 +1,6 @@
 import { api, conversationIdFromPath, el, groupColor, show, statementRowAttrs } from "./common.js";
 import { applyI18n, lang, mountLangSwitch, t } from "./i18n.js";
+import { createOpinionMapController } from "./opinion-map.js";
 
 applyI18n();
 mountLangSwitch(document.getElementById("lang-switch"));
@@ -10,13 +11,96 @@ if (lang === "en") {
 }
 
 const convId = conversationIdFromPath();
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 let statementIndex = new Map();
 let currentMathResult = null;
 let currentSynthesis = null;
 let activeThemeFilter = null;
 let infoLoaded = false;
+let presentMode = false;
+let presentStage = "map";
+let presentTheme = "light";
+let tensionPage = 0;
+let spotlightSid = null;
+let convTitleText = "";
+const PRESENT_STAGES = ["map", "tensions", "bridging", "summary", "all"];
+
+function formatNumber(value) {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num)) return String(value ?? 0);
+  try {
+    return num.toLocaleString(lang === "en" ? "en-US" : "zh-TW");
+  } catch {
+    return String(num);
+  }
+}
+
+function tf(key, fallbackZh, fallbackEn, vars = {}) {
+  const val = t(key, vars);
+  if (val !== key) return val;
+  let out = lang === "en" ? fallbackEn : fallbackZh;
+  for (const [k, v] of Object.entries(vars)) {
+    const replacement = String(v);
+    out = out.replaceAll(`{${k}}`, () => replacement);
+  }
+  return out;
+}
+
+const reportMap = createOpinionMapController({
+  mapContainer: document.getElementById("map-container"),
+  legendContainer: document.getElementById("legend"),
+  inspectorContainer: document.getElementById("map-inspector"),
+  downsampledNote: document.getElementById("map-downsampled-note"),
+  getStatementsMap: () => statementIndex,
+  onCitationClick: (sid) => focusStatement(sid),
+  onSelectChange: () => {
+    if (presentMode) updatePresentHud();
+  },
+  canvasClass: "map-canvas",
+});
+
+function setPresentMode(enabled, options = {}) {
+  presentMode = Boolean(enabled);
+  document.body.classList.toggle("present-mode", presentMode);
+  const hud = document.getElementById("present-hud");
+  if (hud) show(hud, presentMode);
+  const btn = document.getElementById("present-mode-toggle");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(presentMode));
+    btn.textContent = presentMode
+      ? tf("r.exitPresentMode", "退出簡報模式", "Exit present mode")
+      : tf("r.presentMode", "簡報模式", "Present mode");
+  }
+  if (presentMode) {
+    const requestedStage = options.stage || presentStage;
+    presentStage = PRESENT_STAGES.includes(requestedStage) ? requestedStage : "map";
+    document.body.dataset.presentStage = presentStage;
+    document.body.dataset.presentTheme = presentTheme;
+    if (presentStage === "tensions" || presentStage === "bridging") {
+      const deep = document.getElementById("deep-analysis");
+      if (deep) deep.open = true;
+    }
+  } else {
+    closeSpotlight();
+    delete document.body.dataset.presentStage;
+    delete document.body.dataset.presentTheme;
+  }
+  if (currentSynthesis?.tensions) {
+    renderTensions(currentSynthesis.tensions);
+  }
+  if (currentMathResult) {
+    renderBridging(currentMathResult);
+    renderDiverseTensions(currentMathResult);
+  }
+  updatePresentHud();
+  if (currentMathResult) {
+    reportMap.rerenderTheme();
+  }
+}
+
+window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+  reportMap.rerenderTheme();
+});
 
 function fail(message) {
   const box = document.getElementById("load-error");
@@ -26,28 +110,14 @@ function fail(message) {
   show(document.getElementById("map-container"), false);
 }
 
-function pidForReadOnly() {
-  try {
-    return localStorage.getItem(`polis-serverless:pid:${convId}`);
-  } catch {
-    return null;
-  }
-}
-
-function svgEl(tag, attrs) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
-  return node;
-}
-
 function renderStats(result) {
   const row = document.getElementById("stats-row");
   row.replaceChildren();
   const items = [
-    { label: t("r.participants"), value: result.nParticipantsTotal },
-    { label: t("r.votes"), value: result.nVotes },
-    { label: t("r.statements"), value: result.nStatements },
-    { label: t("r.groups"), value: result.k },
+    { label: t("r.participants"), value: formatNumber(result.nParticipantsTotal) },
+    { label: t("r.votes"), value: formatNumber(result.nVotes) },
+    { label: t("r.statements"), value: formatNumber(result.nStatements) },
+    { label: t("r.groups"), value: formatNumber(result.k) },
   ];
   for (const item of items) {
     row.append(
@@ -59,249 +129,33 @@ function renderStats(result) {
   }
 }
 
-/** Andrew monotone chain 凸包 */
-function convexHull(points) {
-  if (points.length <= 2) return points.slice();
-  const sorted = points.slice().sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
-  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const lower = [];
-  for (const p of sorted) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-      lower.pop();
-    }
-    lower.push(p);
-  }
-  const upper = [];
-  for (let i = sorted.length - 1; i >= 0; i--) {
-    const p = sorted[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-      upper.pop();
-    }
-    upper.push(p);
-  }
-  lower.pop();
-  upper.pop();
-  return lower.concat(upper);
-}
-
-/** 凸包外擴 + 中點平滑，畫成柔軟的群體輪廓 */
-function hullPath(points, padding) {
-  if (points.length < 3) return null;
-  const hull = convexHull(points);
-  if (hull.length < 3) return null;
-
-  const cx = hull.reduce((s, p) => s + p.x, 0) / hull.length;
-  const cy = hull.reduce((s, p) => s + p.y, 0) / hull.length;
-
-  const expanded = hull.map((p) => {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
-    const d = Math.hypot(dx, dy) || 1;
-    return { x: p.x + (dx / d) * padding, y: p.y + (dy / d) * padding };
-  });
-
-  const n = expanded.length;
-  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-  let d = "";
-  for (let i = 0; i < n; i++) {
-    const cur = expanded[i];
-    const next = expanded[(i + 1) % n];
-    const m = mid(cur, next);
-    if (i === 0) {
-      const prev = expanded[n - 1];
-      const m0 = mid(prev, cur);
-      d += `M ${m0.x.toFixed(1)} ${m0.y.toFixed(1)} `;
-    }
-    d += `Q ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}, ${m.x.toFixed(1)} ${m.y.toFixed(1)} `;
-  }
-  d += "Z";
-  return d;
-}
-
-function renderMap(result, you) {
-  const container = document.getElementById("map-container");
-  container.replaceChildren();
-  const legend = document.getElementById("legend");
-  legend.replaceChildren();
-
-  if (result.points.length === 0) {
-    container.append(el("p", { class: "muted card", text: t("r.mapEmpty") }));
-    show(document.getElementById("you-note"), false);
-    return;
-  }
-
-  const W = 860;
-  const H = 520;
-  const pad = 56;
-  const plottedPoints = you ? [...result.points, you] : result.points;
-  const xs = plottedPoints.map((p) => p.x);
-  const ys = plottedPoints.map((p) => p.y);
-
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
-
-  const spanX = maxX - minX;
-  const spanY = maxY - minY;
-  const sx = (x) => (spanX > 0 ? pad + ((x - minX) / spanX) * (W - 2 * pad) : W / 2);
-  const sy = (y) => (spanY > 0 ? H - pad - ((y - minY) / spanY) * (H - 2 * pad) : H / 2);
-
-  const svg = svgEl("svg", {
-    viewBox: `0 0 ${W} ${H}`,
-    class: "map-svg",
-    role: "img",
-    "aria-label": t("r.mapTitle"),
-  });
-
-  const title = svgEl("title", {});
-  title.textContent = t("r.mapTitle");
-  svg.append(title);
-
-  // 恢復原版柔和色雲，讓分群是背景脈絡而不是硬框住的人群。
-  const defs = svgEl("defs", {});
-  const blur = svgEl("filter", { id: "hull-blur", x: "-30%", y: "-30%", width: "160%", height: "160%" });
-  blur.append(svgEl("feGaussianBlur", { stdDeviation: 12 }));
-  defs.append(blur);
-  svg.append(defs);
-
-  const axisColor = "color-mix(in srgb, currentColor 8%, transparent)";
-  svg.append(svgEl("line", { x1: W / 2, y1: 16, x2: W / 2, y2: H - 16, stroke: axisColor, "stroke-width": 1 }));
-  svg.append(svgEl("line", { x1: 16, y1: H / 2, x2: W - 16, y2: H / 2, stroke: axisColor, "stroke-width": 1 }));
-
-  const screenPoints = result.points.map((p) => ({ x: sx(p.x), y: sy(p.y), group: p.group }));
-
-  // 群體色雲：低彩度、無框線，不搶過參與者本身。
-  if (result.k >= 2) {
-    for (const group of result.groups) {
-      const members = screenPoints.filter((p) => p.group === group.id);
-      if (members.length < 3) continue;
-      svg.append(
-        svgEl("path", {
-          d: hullPath(members, 26),
-          fill: groupColor(group.id),
-          "fill-opacity": 0.13,
-          filter: "url(#hull-blur)",
-        }),
-      );
-    }
-  }
-
-  screenPoints.forEach((point, index) => {
-    const dot = svgEl("circle", {
-      cx: point.x.toFixed(1),
-      cy: point.y.toFixed(1),
-      r: 5.5,
-      fill: groupColor(point.group),
-      "fill-opacity": 0.85,
-      stroke: "var(--surface)",
-      "stroke-width": 1.4,
-      class: "dot",
-    });
-    dot.style.animationDelay = `${Math.min(index * 8, 600)}ms`;
-    svg.append(dot);
-  });
-
-  // 群標籤回到原版的文字章，不用實心大圓遮住資料點。
-  if (result.k >= 2) {
-    for (const group of result.groups) {
-      const members = screenPoints.filter((p) => p.group === group.id);
-      if (members.length === 0) continue;
-      const topY = Math.min(...members.map((p) => p.y));
-      const centerX = members.reduce((sum, p) => sum + p.x, 0) / members.length;
-      const label = t("r.groupChip", { label: group.label, size: group.size });
-      const chipWidth = label.length * 8.2 + 26;
-      const chipY = Math.max(topY - 46, 8);
-      svg.append(
-        svgEl("rect", {
-          x: centerX - chipWidth / 2,
-          y: chipY,
-          width: chipWidth,
-          height: 26,
-          rx: 13,
-          fill: groupColor(group.id),
-          "fill-opacity": 0.12,
-        }),
-      );
-      const labelText = svgEl("text", {
-        x: centerX,
-        y: chipY + 17.5,
-        "text-anchor": "middle",
-        "font-size": 12.5,
-        "font-weight": 700,
-        fill: groupColor(group.id),
-      });
-      labelText.textContent = label;
-      svg.append(labelText);
-    }
-  }
-
-  if (you) {
-    const youX = sx(you.x);
-    const youY = sy(you.y);
-    svg.append(
-      svgEl("circle", {
-        cx: youX,
-        cy: youY,
-        r: 11,
-        fill: "none",
-        stroke: "currentColor",
-        "stroke-opacity": 0.3,
-        "stroke-width": 1.6,
-      }),
-    );
-    svg.append(
-      svgEl("circle", {
-        cx: youX,
-        cy: youY,
-        r: 6,
-        fill: "currentColor",
-        stroke: "var(--surface)",
-        "stroke-width": 2,
-      }),
-    );
-    const label = t("r.you");
-    const pillWidth = label.length * 9 + 18;
-    const pillY = Math.max(youY - 38, 6);
-    svg.append(
-      svgEl("rect", {
-        x: youX - pillWidth / 2,
-        y: pillY,
-        width: pillWidth,
-        height: 21,
-        rx: 10.5,
-        fill: "currentColor",
-      }),
-    );
-    const text = svgEl("text", {
-      x: youX,
-      y: pillY + 14.5,
-      "text-anchor": "middle",
-      "font-size": 11.5,
-      "font-weight": 700,
-      fill: "var(--surface)",
-    });
-    text.textContent = label;
-    svg.append(text);
-    show(document.getElementById("you-note"), true);
-  } else {
-    show(document.getElementById("you-note"), false);
-  }
-
-  container.append(svg);
-
-  for (const g of result.groups) {
-    if (result.k < 2) continue;
-    const dot = el("span", { class: "dot" });
-    dot.style.backgroundColor = groupColor(g.id);
-    legend.append(el("span", {}, [dot, t("r.groupLabel", { label: g.label, size: g.size })]));
-  }
+function renderMap(result) {
+  reportMap.setData(result, null);
 }
 
 function smoothOrAutoScroll(target, options = { block: "center" }) {
   if (!target) return;
   const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   target.scrollIntoView({ behavior: prefersReduced ? "auto" : "smooth", ...options });
+}
+
+function focusStatement(sid) {
+  if (presentMode) {
+    openSpotlight(sid);
+    return;
+  }
+  if (activeThemeFilter !== null) {
+    activeThemeFilter = null;
+    renderThemes(currentSynthesis?.themes || []);
+    renderStatements(currentMathResult);
+  }
+  const target = document.getElementById(`stmt-${sid}`);
+  if (target) {
+    smoothOrAutoScroll(target, { block: "center" });
+    target.classList.add("highlight-target");
+    target.focus();
+    setTimeout(() => target.classList.remove("highlight-target"), 2400);
+  }
 }
 
 function citationButton(sid) {
@@ -311,20 +165,7 @@ function citationButton(sid) {
     text: `#${sid}`,
     "aria-label": `${t("r.evidenceQuote")} #${sid}`,
   });
-  btn.addEventListener("click", () => {
-    if (activeThemeFilter !== null) {
-      activeThemeFilter = null;
-      renderThemes(currentSynthesis?.themes || []);
-      renderStatements(currentMathResult);
-    }
-    const target = document.getElementById(`stmt-${sid}`);
-    if (target) {
-      smoothOrAutoScroll(target, { block: "center" });
-      target.classList.add("highlight-target");
-      target.focus();
-      setTimeout(() => target.classList.remove("highlight-target"), 2400);
-    }
-  });
+  btn.addEventListener("click", () => focusStatement(sid));
   return btn;
 }
 
@@ -338,6 +179,18 @@ let pollIntervalMs = 2000;
 
 function isPendingOrRefreshing(res) {
   return Boolean(res && (res.status === "pending" || res.refreshPending === true));
+}
+
+function isOlderReadySynthesis(candidate, current) {
+  return Boolean(
+    candidate &&
+      candidate.status === "ready" &&
+      current &&
+      current.status === "ready" &&
+      Number.isFinite(candidate.generatedAt) &&
+      Number.isFinite(current.generatedAt) &&
+      candidate.generatedAt < current.generatedAt,
+  );
 }
 
 /**
@@ -360,8 +213,19 @@ function schedulePendingPoll() {
     pendingPollTimer = null;
     if (document.hidden) return;
     try {
-      const res = await api(`/api/conversations/${convId}/synthesis?lang=${lang}`);
+      const res = await api(`/api/conversations/${convId}/synthesis?lang=${encodeURIComponent(lang)}`, {
+        cache: "no-store",
+      });
       if (res) {
+        if (isOlderReadySynthesis(res, currentSynthesis)) {
+          if (isPendingOrRefreshing(currentSynthesis)) {
+            pollIntervalMs = Math.min(15000, Math.round(pollIntervalMs * 1.5));
+            schedulePendingPoll();
+          } else {
+            pollIntervalMs = 2000;
+          }
+          return;
+        }
         // 輪詢可能取回不同 mathRevision 的已完成綜整（例如投票／陳述在佇列任務期間變更）：
         // 若為非 stale 的 ready 且 revision 與當前結果不一致，直接重整結果與陳述，避免用舊列表渲染新引用
         if (res.status === "ready" && !res.isStale && res.mathRevision !== currentMathResult?.computedAt) {
@@ -435,6 +299,7 @@ function renderAiOverview(synthesis, mathResult) {
 
   if (!synthesis || synthesis.status === "unavailable") {
     clearSynthesisDom();
+    reportMap.setSynthesis(null);
     setModelBadge(null);
     if (pendingPollTimer) {
       clearTimeout(pendingPollTimer);
@@ -453,6 +318,7 @@ function renderAiOverview(synthesis, mathResult) {
 
   if (synthesis.status === "insufficient") {
     clearSynthesisDom();
+    reportMap.setSynthesis(null);
     setModelBadge(null);
     if (pendingPollTimer) {
       clearTimeout(pendingPollTimer);
@@ -502,11 +368,13 @@ function renderAiOverview(synthesis, mathResult) {
       ]);
       container.append(card);
       renderThemes(synthesis.themes);
-      renderCommonGroundSynthesis(synthesis.commonGround);
+      renderCommonGroundSynthesis(synthesis.commonGround, synthesis);
       renderTensions(synthesis.tensions);
       renderGroupPortraits(synthesis.groupPortraits);
+      reportMap.setSynthesis(synthesis);
     } else {
       clearSynthesisDom();
+      reportMap.setSynthesis(null);
       setModelBadge(null);
       container.append(
         el("div", { class: "card notice" }, [
@@ -592,9 +460,10 @@ function renderAiOverview(synthesis, mathResult) {
   container.append(card);
 
   renderThemes(synthesis.themes);
-  renderCommonGroundSynthesis(synthesis.commonGround);
+  renderCommonGroundSynthesis(synthesis.commonGround, synthesis);
   renderTensions(synthesis.tensions);
   renderGroupPortraits(synthesis.groupPortraits);
+  reportMap.setSynthesis(synthesis);
 }
 
 function renderThemes(themes) {
@@ -662,7 +531,7 @@ function renderThemes(themes) {
   container.append(filters);
 }
 
-function renderCommonGroundSynthesis(cg) {
+function renderCommonGroundSynthesis(cg, synthesis = currentSynthesis) {
   const container = document.getElementById("common-ground-container");
   container.replaceChildren();
   if (!cg) return;
@@ -678,8 +547,20 @@ function renderCommonGroundSynthesis(cg) {
       const dir = kp.direction || "agree";
       const tagText = dir === "disagree" ? t("r.mostlyDisagree") : t("r.mostlyAgree");
       const dirTag = el("span", { class: `tag ${dir}`, text: tagText });
+      const primarySid =
+        Array.isArray(kp.citedStatementIds) && kp.citedStatementIds.length === 1
+          ? kp.citedStatementIds[0]
+          : null;
+      const primaryStmt = primarySid ? statementIndex.get(primarySid) : null;
+      const useFullPrimaryTitle =
+        Boolean(primaryStmt?.text) &&
+        (synthesis?.generationMode === "deterministic" ||
+          (Boolean(kp.title) &&
+            primaryStmt.text.length > kp.title.length &&
+            primaryStmt.text.startsWith(kp.title)));
+      const pointTitle = useFullPrimaryTitle ? primaryStmt.text : kp.title;
       const header = el("div", { class: "cg-point-header" }, [
-        el("h4", { text: kp.title }),
+        el("h4", { dir: "auto", text: pointTitle }),
         dirTag,
       ]);
       const item = el("div", { class: "cg-point-item" }, [
@@ -708,13 +589,65 @@ function perspectiveLabel(label, color) {
 
 function renderTensions(tensions) {
   const container = document.getElementById("tensions-container");
+  const pager = document.getElementById("tensions-pager");
   container.replaceChildren();
+  if (pager) {
+    pager.replaceChildren();
+    show(pager, false);
+  }
 
   if (!tensions || tensions.length === 0) {
     container.append(el("p", { class: "muted card", text: t("r.tensionsEmpty") }));
     return;
   }
-  for (const tn of tensions) {
+
+  let items = tensions;
+  const pageSize = 2;
+  if (presentMode && tensions.length > pageSize) {
+    const totalPages = Math.ceil(tensions.length / pageSize);
+    if (tensionPage >= totalPages) tensionPage = Math.max(0, totalPages - 1);
+    const start = tensionPage * pageSize;
+    items = tensions.slice(start, start + pageSize);
+    if (pager) {
+      const prevBtn = el(
+        "button",
+        { type: "button", class: "present-btn" },
+        [el("span", { class: "rtl-flip", "aria-hidden": "true", text: "←" }), " ", t("r.presentPrev")],
+      );
+      prevBtn.disabled = tensionPage === 0;
+      prevBtn.addEventListener("click", () => {
+        if (tensionPage > 0) {
+          tensionPage--;
+          renderTensions(currentSynthesis?.tensions || []);
+          updatePresentHud();
+        }
+      });
+      const nextBtn = el(
+        "button",
+        { type: "button", class: "present-btn" },
+        [t("r.presentNext"), " ", el("span", { class: "rtl-flip", "aria-hidden": "true", text: "→" })],
+      );
+      nextBtn.disabled = tensionPage >= totalPages - 1;
+      nextBtn.addEventListener("click", () => {
+        if (tensionPage < totalPages - 1) {
+          tensionPage++;
+          renderTensions(currentSynthesis?.tensions || []);
+          updatePresentHud();
+        }
+      });
+      const label = el("span", {
+        class: "pager-status",
+        text: t("r.tensionsPage", {
+          page: formatNumber(tensionPage + 1),
+          total: formatNumber(totalPages),
+        }),
+      });
+      pager.append(prevBtn, label, nextBtn);
+      show(pager, true);
+    }
+  }
+
+  for (const tn of items) {
     const colorA = groupColor(tn.groupAId);
     const colorB = groupColor(tn.groupBId);
 
@@ -754,20 +687,29 @@ function renderTensions(tensions) {
 
 function renderTensionCitations(tn) {
   if (!tn.citedStatementIds || tn.citedStatementIds.length === 0) return null;
+  // Avoid overlaying re-clustered group percentages onto stale synthesis snapshots
+  // whose cluster IDs/letters (e.g. B vs C) may have shifted since generation.
+  const isMathAligned =
+    !currentSynthesis?.isStale &&
+    (typeof currentSynthesis?.mathRevision !== "number" ||
+      typeof currentMathResult?.computedAt !== "number" ||
+      currentSynthesis.mathRevision === currentMathResult.computedAt);
   const groupA = currentMathResult?.groups.find((g) => g.id === tn.groupAId);
   const groupB = currentMathResult?.groups.find((g) => g.id === tn.groupBId);
   const colorA = groupColor(tn.groupAId);
   const colorB = groupColor(tn.groupBId);
 
+  const statMap = new Map((currentMathResult?.statementStats || []).map((s) => [s.sid, s]));
   const rows = [];
   for (const sid of tn.citedStatementIds) {
     const statA = groupA?.statementStats?.find((s) => s.sid === sid);
     const statB = groupB?.statementStats?.find((s) => s.sid === sid);
+    const globalStat = statMap.get(sid);
 
     const chip = citationButton(sid);
     const nodes = [chip];
 
-    if (statA && statA.seen > 0 && statB && statB.seen > 0) {
+    if (isMathAligned && statA && statA.seen > 0 && statB && statB.seen > 0) {
       const aPct = Math.round((statA.agrees / statA.seen) * 100);
       const bPct = Math.round((statB.agrees / statB.seen) * 100);
       const labelA = tn.groupALabel;
@@ -793,7 +735,29 @@ function renderTensionCitations(tn) {
       nodes.push(comp);
     }
 
-    rows.push(el("div", { class: "tension-citation-item" }, nodes));
+    if (presentMode && globalStat && globalStat.seen > 0) {
+      nodes.push(
+        el("span", {
+          class: "tally-chip",
+          text: t("r.tallyShort", {
+            a: formatNumber(globalStat.agrees ?? 0),
+            d: formatNumber(globalStat.disagrees ?? 0),
+            p: formatNumber(globalStat.passes ?? 0),
+            n: formatNumber(globalStat.seen),
+          }),
+        }),
+      );
+    }
+
+    const row = el("div", { class: "tension-citation-item" }, nodes);
+    if (presentMode) {
+      row.classList.add("is-clickable");
+      row.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
+        focusStatement(sid);
+      });
+    }
+    rows.push(row);
   }
 
   return el("div", { class: "tension-citations-list citations-row" }, [
@@ -870,14 +834,140 @@ function renderBridging(result) {
     container.append(el("p", { class: "muted", text: t("r.bridgingEmpty") }));
     return;
   }
+  const statMap = new Map((result.statementStats || []).map((s) => [s.sid, s]));
   for (const s of bridging.statements.slice(0, 8)) {
     const score = (s.score >= 0 ? "+" : "") + s.score.toFixed(2);
+    const stat = statMap.get(s.sid);
+    const tallyNode = stat && stat.seen > 0
+      ? el("span", {
+          class: "tally-chip",
+          text: t("r.tallyShort", {
+            a: formatNumber(stat.agrees),
+            d: formatNumber(stat.disagrees),
+            p: formatNumber(stat.passes),
+            n: formatNumber(stat.seen),
+          }),
+        })
+      : null;
     const line = statementLine(s.sid, [
       el("span", { class: `tag ${s.score >= 0 ? "agree" : "disagree"}`, text: t("r.bridgingScore", { score }) }),
       el("span", { class: "tag pending", text: t("r.bridgingPolarity", { polarity: Math.round(s.polarity * 100) }) }),
+      tallyNode,
     ]);
-    if (line) container.append(line);
+    if (line) {
+      if (presentMode) {
+        line.classList.add("is-clickable");
+        line.addEventListener("click", (event) => {
+          if (event.target.closest("button")) return;
+          focusStatement(s.sid);
+        });
+      }
+      container.append(line);
+    }
   }
+}
+
+function buildDiverseTensionsCard(result) {
+  const dt = result?.diverseTensions;
+  if (!dt || !Array.isArray(dt.stances) || dt.stances.length === 0) return null;
+
+  const pct = Math.round((dt.coverageRatio || 0) * 100);
+  const header = el("div", { class: "diverse-tensions-header" }, [
+    el("h3", {
+      text: tf("r.diverseTensionsTitle", "多元張力光譜", "Diverse tension spectrum"),
+    }),
+    el("span", {
+      class: "badge diverse-coverage-badge",
+      text: tf(
+        "r.diverseTensionsCoverage",
+        "精選 {count} 則立場 · 涵蓋 {pct}%（{covered}／{total} 人）",
+        "{count} stances · covers {pct}% ({covered}/{total} placed)",
+        {
+          count: formatNumber(dt.stances.length),
+          pct: formatNumber(pct),
+          covered: formatNumber(dt.coveredCount),
+          total: formatNumber(dt.nParticipants),
+        },
+      ),
+    }),
+  ]);
+
+  const hint = el("p", {
+    class: "muted",
+    text: tf(
+      "r.diverseTensionsHint",
+      "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
+      "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing uncommon ground.",
+    ),
+  });
+
+  const globalStatMap = new Map((result.statementStats || []).map((s) => [s.sid, s]));
+  const list = el("div", { class: "diverse-stance-list" });
+  dt.stances.forEach((stance, idx) => {
+    const stmt = statementIndex.get(stance.sid);
+    const stat = globalStatMap.get(stance.sid) || stance;
+    const seen = Math.max(1, stat.seen || 1);
+    const dirVotes = stance.direction === "agree" ? stat.agrees : stat.disagrees;
+    const dirPct = Math.round((dirVotes / seen) * 100);
+    const dirTagText =
+      stance.direction === "agree"
+        ? tf("r.stanceAgree", "同意立場 · {pct}%", "Agree stance · {pct}%", { pct: formatNumber(dirPct) })
+        : tf("r.stanceDisagree", "不同意立場 · {pct}%", "Disagree stance · {pct}%", { pct: formatNumber(dirPct) });
+
+    const bar = el("div", { class: "vote-bar" });
+    for (const [cls, n] of [
+      ["agree", stat.agrees],
+      ["disagree", stat.disagrees],
+      ["pass", stat.passes],
+    ]) {
+      const seg = el("div", { class: cls });
+      seg.style.width = `${(n / seen) * 100}%`;
+      bar.append(seg);
+    }
+
+    const tallyText = tf(
+      "r.tallyShort",
+      "{a} 同意 · {d} 不同意 · {p} 略過／{n}",
+      "{a} agree · {d} disagree · {p} pass / {n}",
+      {
+        a: formatNumber(stat.agrees),
+        d: formatNumber(stat.disagrees),
+        p: formatNumber(stat.passes),
+        n: formatNumber(stat.seen),
+      },
+    );
+
+    const row = el("div", { class: `diverse-stance-row stance-${stance.direction}` }, [
+      el("span", { class: "diverse-stance-rank", text: String(idx + 1) }),
+      el("div", { class: "text" }, [
+        el("div", { class: "diverse-stance-top" }, [
+          citationButton(stance.sid),
+          el("span", { class: `tag ${stance.direction}`, text: dirTagText }),
+          el("span", { class: "tally-chip", text: tallyText }),
+        ]),
+        el("div", { class: "statement-body", dir: "auto", text: stmt ? stmt.text : `#${stance.sid}` }),
+        bar,
+      ]),
+    ]);
+    if (presentMode) {
+      row.classList.add("is-clickable");
+      row.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
+        focusStatement(stance.sid);
+      });
+    }
+    list.append(row);
+  });
+
+  return el("div", { class: "card diverse-tensions-card" }, [header, hint, list]);
+}
+
+function renderDiverseTensions(result) {
+  const container = document.getElementById("diverse-tensions-present");
+  if (!container) return;
+  container.replaceChildren();
+  const card = buildDiverseTensionsCard(result);
+  if (card) container.append(card);
 }
 
 function renderGroups(result) {
@@ -986,17 +1076,21 @@ function renderStatements(result) {
 }
 
 async function loadStatementTexts(fetchOptions = {}) {
-  const data = await api(`/api/conversations/${convId}/statements-public`, fetchOptions);
+  const data = await api(`/api/conversations/${convId}/statements-public`, {
+    cache: "no-store",
+    ...fetchOptions,
+  });
   statementIndex = new Map(data.statements.map((s) => [s.sid, s]));
 }
 
 async function refresh(options = {}) {
   const fetchOptions = options.force
     ? { cache: "no-store", headers: { "Cache-Control": "no-cache" } }
-    : {};
+    : { cache: "no-store" };
 
   if (!infoLoaded) {
     const info = await api(`/api/conversations/${convId}`, fetchOptions);
+    convTitleText = info.title;
     document.getElementById("conv-title").textContent = info.title;
     document.getElementById("conv-description").textContent = info.description;
     document.title = `${info.title} · ${t("r.title")} — Pocket Polis`;
@@ -1016,19 +1110,17 @@ async function refresh(options = {}) {
     infoLoaded = true;
   }
 
-  const pid = pidForReadOnly();
-  const query = pid ? `?pid=${pid}` : "";
-
+  // /r/ 是共享視圖：不帶 pid、不做本地投影，確保每位閱覽者都讀到同一份公開 /results 載荷。
   const [resultsRes, synthesisRes] = await Promise.allSettled([
-    api(`/api/conversations/${convId}/results${query}`, fetchOptions),
-    api(`/api/conversations/${convId}/synthesis?lang=${lang}`, fetchOptions),
+    api(`/api/conversations/${convId}/results`, fetchOptions),
+    api(`/api/conversations/${convId}/synthesis?lang=${encodeURIComponent(lang)}`, fetchOptions),
   ]);
 
   if (resultsRes.status === "rejected") {
     throw resultsRes.reason;
   }
 
-  const { result, you } = resultsRes.value;
+  const { result } = resultsRes.value;
   currentMathResult = result;
 
   if (result.statementStats.some((s) => !statementIndex.has(s.sid))) {
@@ -1036,23 +1128,32 @@ async function refresh(options = {}) {
   }
 
   renderStats(result);
-  renderMap(result, you);
+  renderMap(result);
+  renderDiverseTensions(result);
   renderConsensus(result);
   renderBridging(result);
   renderGroups(result);
 
   // applySynthesis 會在對齊主題篩選後渲染陳述列表；不在此先渲染，避免列表用舊綜整、卡片用新綜整
   if (synthesisRes.status === "fulfilled" && synthesisRes.value) {
-    applySynthesis(synthesisRes.value, result);
+    if (isOlderReadySynthesis(synthesisRes.value, currentSynthesis)) {
+      applySynthesis(currentSynthesis, result);
+    } else {
+      applySynthesis(synthesisRes.value, result);
+    }
   } else {
     applySynthesis({ status: "unavailable" }, result);
   }
 
   document.getElementById("computed-at").textContent = t("r.computedAt", {
     time: new Date(result.computedAt).toLocaleString(lang === "en" ? "en-US" : "zh-TW"),
-    n: result.nParticipantsClustered,
-    m: result.inclusionThreshold,
+    n: formatNumber(result.nParticipantsClustered),
+    m: formatNumber(result.inclusionThreshold),
   });
+  updatePresentHud();
+  if (spotlightSid !== null) {
+    renderSpotlight();
+  }
 }
 
 document.getElementById("clear-theme-filter")?.addEventListener("click", () => {
@@ -1063,7 +1164,384 @@ document.getElementById("clear-theme-filter")?.addEventListener("click", () => {
 
 document.getElementById("refresh").addEventListener("click", () => refresh({ force: true }).catch((e) => fail(e.message)));
 
+function stageUrlSync() {
+  try {
+    const url = new URL(location.href);
+    if (presentMode) {
+      url.searchParams.set("present", "1");
+      if (presentStage !== "map") url.searchParams.set("stage", presentStage);
+      else url.searchParams.delete("stage");
+    } else {
+      url.searchParams.delete("present");
+      url.searchParams.delete("stage");
+    }
+    history.replaceState(null, "", url.toString());
+  } catch {
+    /* ignore */
+  }
+}
+
+function buildPresenterSteps() {
+  const steps = [{ stage: "map", groupId: null, label: tf("m.uncommonGround", "罕見共識", "Uncommon ground") }];
+  const groups = currentMathResult?.groups || [];
+  for (const g of groups) {
+    steps.push({
+      stage: "map",
+      groupId: g.id,
+      label: t("r.groupChip", { label: g.label, size: formatNumber(g.size) }),
+    });
+  }
+  const tCount = currentSynthesis?.tensions?.length || 0;
+  const tPages = tCount > 2 ? Math.ceil(tCount / 2) : 1;
+  for (let p = 0; p < tPages; p++) {
+    steps.push({
+      stage: "tensions",
+      page: p,
+      label: tPages > 1 ? `${t("r.stageTensions")} ${p + 1}/${tPages}` : t("r.stageTensions"),
+    });
+  }
+  steps.push({ stage: "bridging", label: t("r.stageBridging") });
+  steps.push({ stage: "summary", label: t("r.stageSummary") });
+  return steps;
+}
+
+function findCurrentStepIndex(steps) {
+  if (presentStage === "map") {
+    const gid = reportMap.getSelectedGroupId();
+    const idx = steps.findIndex((s) => s.stage === "map" && s.groupId === gid);
+    return idx >= 0 ? idx : 0;
+  }
+  if (presentStage === "tensions") {
+    const idx = steps.findIndex((s) => s.stage === "tensions" && s.page === tensionPage);
+    return idx >= 0 ? idx : steps.findIndex((s) => s.stage === "tensions");
+  }
+  return steps.findIndex((s) => s.stage === presentStage);
+}
+
+function setPresentStage(nextStage, opts = {}) {
+  const stage = PRESENT_STAGES.includes(nextStage) ? nextStage : "map";
+  const stageChanged = stage !== presentStage;
+  presentStage = stage;
+  if (stage === "tensions" && (stageChanged || typeof opts.page === "number")) {
+    tensionPage = typeof opts.page === "number" ? Math.max(0, opts.page) : 0;
+  }
+  if (presentMode) {
+    document.body.dataset.presentStage = presentStage;
+    if (presentStage === "tensions" || presentStage === "bridging") {
+      const deep = document.getElementById("deep-analysis");
+      if (deep) deep.open = true;
+    }
+  }
+  if (presentStage === "tensions") {
+    if (currentSynthesis?.tensions) renderTensions(currentSynthesis.tensions);
+    if (currentMathResult) renderDiverseTensions(currentMathResult);
+  }
+  stageUrlSync();
+  updatePresentHud();
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function setPresentTheme(theme) {
+  presentTheme = theme === "dark" ? "dark" : "light";
+  if (presentMode) {
+    document.body.dataset.presentTheme = presentTheme;
+  }
+  const toggleBtn = document.getElementById("present-theme-toggle");
+  if (toggleBtn) {
+    toggleBtn.textContent = presentTheme === "dark" ? t("r.presentLight") : t("r.presentDark");
+  }
+  if (currentMathResult) {
+    reportMap.rerenderTheme();
+  }
+}
+
+function stepPresenter(delta) {
+  const steps = buildPresenterSteps();
+  if (steps.length === 0) return;
+  let cur = findCurrentStepIndex(steps);
+  if (cur < 0) cur = delta > 0 ? -1 : 0;
+  const nextIdx = Math.max(0, Math.min(steps.length - 1, cur + delta));
+  const step = steps[nextIdx];
+  if (!step) return;
+  if (step.stage === "map") {
+    if (presentStage !== "map") setPresentStage("map");
+    reportMap.selectGroup(step.groupId);
+  } else if (step.stage === "tensions") {
+    setPresentStage("tensions", { page: step.page ?? 0 });
+  } else {
+    setPresentStage(step.stage);
+  }
+}
+
+function updatePresentHud() {
+  const titleEl = document.getElementById("present-title");
+  if (titleEl && convTitleText) titleEl.textContent = convTitleText;
+  const kpisEl = document.getElementById("present-kpis");
+  if (kpisEl && currentMathResult) {
+    const clusteredNote =
+      currentMathResult.nParticipantsClustered > 0 &&
+      currentMathResult.nParticipantsClustered < currentMathResult.nParticipantsTotal
+        ? ` (${t("r.onMap", { n: formatNumber(currentMathResult.nParticipantsClustered) })})`
+        : "";
+    kpisEl.textContent = [
+      `${formatNumber(currentMathResult.nParticipantsTotal)} ${t("r.participants")}${clusteredNote}`,
+      `${formatNumber(currentMathResult.nVotes)} ${t("r.votes")}`,
+      `${formatNumber(currentMathResult.nStatements)} ${t("r.statements")}`,
+      `${formatNumber(currentMathResult.k)} ${t("r.groups")}`,
+    ].join(" · ");
+  }
+  for (const pill of document.querySelectorAll(".stage-pill")) {
+    const s = pill.getAttribute("data-stage");
+    const active = s === presentStage;
+    pill.classList.toggle("active", active);
+    pill.setAttribute("aria-selected", String(active));
+  }
+  const steps = buildPresenterSteps();
+  const curIdx = findCurrentStepIndex(steps);
+  const stepLabel = document.getElementById("present-step-label");
+  if (stepLabel) {
+    stepLabel.textContent = curIdx >= 0 ? `${steps[curIdx].label} (${curIdx + 1}/${steps.length})` : t("r.stageAll");
+  }
+  const prevBtn = document.getElementById("present-prev");
+  const nextBtn = document.getElementById("present-next");
+  if (prevBtn) prevBtn.disabled = curIdx <= 0;
+  if (nextBtn) nextBtn.disabled = curIdx >= steps.length - 1;
+
+  const themeBtn = document.getElementById("present-theme-toggle");
+  if (themeBtn) {
+    themeBtn.textContent = presentTheme === "dark" ? t("r.presentLight") : t("r.presentDark");
+  }
+}
+
+function renderSpotlight() {
+  const modal = document.getElementById("statement-spotlight");
+  if (!modal) return;
+  if (spotlightSid === null || !currentMathResult) {
+    modal.replaceChildren();
+    show(modal, false);
+    return;
+  }
+  const allStats = (currentMathResult.statementStats || []).slice().sort((a, b) => a.sid - b.sid);
+  const stat = allStats.find((s) => s.sid === spotlightSid);
+  const st = statementIndex.get(spotlightSid);
+  if (!stat && !st) {
+    spotlightSid = null;
+    modal.replaceChildren();
+    show(modal, false);
+    return;
+  }
+  const curIdx = allStats.findIndex((s) => s.sid === spotlightSid);
+  const total = Math.max(stat?.seen ?? 0, 1);
+  const agrees = stat?.agrees ?? 0;
+  const disagrees = stat?.disagrees ?? 0;
+  const passes = stat?.passes ?? 0;
+  const seen = stat?.seen ?? 0;
+
+  const quoteNode = el("p", {
+    id: "spotlight-quote",
+    class: "spotlight-quote",
+    dir: "auto",
+    text: st ? st.text : `#${spotlightSid}`,
+  });
+
+  const bar = el("div", { class: "spotlight-bar vote-bar" });
+  for (const [cls, n] of [
+    ["agree", agrees],
+    ["disagree", disagrees],
+    ["pass", passes],
+  ]) {
+    const seg = el("div", { class: cls });
+    seg.style.width = `${(n / total) * 100}%`;
+    bar.append(seg);
+  }
+
+  const prevStmtBtn = el(
+    "button",
+    { type: "button", class: "present-btn" },
+    [el("span", { class: "rtl-flip", "aria-hidden": "true", text: "←" }), " ", t("r.presentPrev")],
+  );
+  prevStmtBtn.disabled = curIdx <= 0;
+  prevStmtBtn.addEventListener("click", () => {
+    if (curIdx > 0) openSpotlight(allStats[curIdx - 1].sid);
+  });
+
+  const nextStmtBtn = el(
+    "button",
+    { type: "button", class: "present-btn" },
+    [t("r.presentNext"), " ", el("span", { class: "rtl-flip", "aria-hidden": "true", text: "→" })],
+  );
+  nextStmtBtn.disabled = curIdx < 0 || curIdx >= allStats.length - 1;
+  nextStmtBtn.addEventListener("click", () => {
+    if (curIdx >= 0 && curIdx < allStats.length - 1) openSpotlight(allStats[curIdx + 1].sid);
+  });
+
+  const closeBtn = el("button", { type: "button", class: "present-btn spotlight-close", text: `${t("r.spotlightClose")} (Esc)` });
+  closeBtn.addEventListener("click", closeSpotlight);
+
+  const header = el("div", { class: "spotlight-header" }, [
+    el("div", { class: "spotlight-id-row" }, [
+      el("span", { class: "sid-chip", text: `#${spotlightSid}` }),
+    ]),
+    el("div", { class: "spotlight-nav" }, [prevStmtBtn, nextStmtBtn, closeBtn]),
+  ]);
+
+  const countsRow = el("div", { class: "spotlight-counts-row" }, [
+    el("span", {
+      class: "spotlight-counts-main",
+      text: t("r.counts", {
+        a: formatNumber(agrees),
+        d: formatNumber(disagrees),
+        p: formatNumber(passes),
+        ap: Math.round((agrees / total) * 100),
+        dp: Math.round((disagrees / total) * 100),
+      }),
+    }),
+    el("span", { class: "spotlight-total", text: t("r.votesTotal", { n: formatNumber(seen) }) }),
+  ]);
+
+  const groupNodes = [];
+  for (const g of currentMathResult.groups || []) {
+    if (g.statsRedacted || !Array.isArray(g.statementStats)) continue;
+    const gs = g.statementStats.find((x) => x.sid === spotlightSid);
+    if (!gs || gs.seen <= 0) continue;
+    const dot = el("span", { class: "dot" });
+    dot.style.backgroundColor = groupColor(g.id);
+    const card = el("div", { class: "spotlight-group-chip" }, [
+      el("span", { class: "spotlight-group-head" }, [
+        dot,
+        el("strong", { text: t("r.groupChip", { label: g.label, size: formatNumber(g.size) }) }),
+      ]),
+      el("span", {
+        class: "tally-chip",
+        text: t("r.tallyShort", {
+          a: formatNumber(gs.agrees),
+          d: formatNumber(gs.disagrees),
+          p: formatNumber(gs.passes),
+          n: formatNumber(gs.seen),
+        }),
+      }),
+    ]);
+    groupNodes.push(card);
+  }
+
+  const cardChildren = [header, quoteNode, bar, countsRow];
+  if (groupNodes.length > 0) {
+    cardChildren.push(el("div", { class: "spotlight-groups" }, groupNodes));
+  }
+
+  const dialogCard = el("div", { class: "card spotlight-card" }, cardChildren);
+  modal.replaceChildren(dialogCard);
+  show(modal, true);
+  closeBtn.focus();
+}
+
+function openSpotlight(sid) {
+  spotlightSid = Number(sid);
+  renderSpotlight();
+}
+
+function closeSpotlight() {
+  if (spotlightSid === null) return;
+  spotlightSid = null;
+  renderSpotlight();
+}
+
+document.getElementById("present-mode-toggle")?.addEventListener("click", () => {
+  setPresentMode(!presentMode);
+  stageUrlSync();
+});
+
+document.getElementById("present-exit")?.addEventListener("click", () => {
+  setPresentMode(false);
+  stageUrlSync();
+});
+
+document.getElementById("present-refresh")?.addEventListener("click", () => {
+  refresh({ force: true }).catch((e) => fail(e.message));
+});
+
+document.getElementById("present-theme-toggle")?.addEventListener("click", () => {
+  setPresentTheme(presentTheme === "dark" ? "light" : "dark");
+});
+
+document.getElementById("present-prev")?.addEventListener("click", () => stepPresenter(-1));
+document.getElementById("present-next")?.addEventListener("click", () => stepPresenter(1));
+
+for (const stageBtn of document.querySelectorAll(".stage-pill")) {
+  stageBtn.addEventListener("click", () => {
+    const s = stageBtn.getAttribute("data-stage");
+    if (s) setPresentStage(s);
+  });
+}
+
+document.getElementById("statement-spotlight")?.addEventListener("click", (event) => {
+  if (event.target.id === "statement-spotlight") {
+    closeSpotlight();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (!presentMode) return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const tag = event.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+  if (spotlightSid !== null) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeSpotlight();
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      const allStats = (currentMathResult?.statementStats || []).slice().sort((a, b) => a.sid - b.sid);
+      const idx = allStats.findIndex((s) => s.sid === spotlightSid);
+      if (idx >= 0) {
+        const nextIdx = event.key === "ArrowRight" ? idx + 1 : idx - 1;
+        if (nextIdx >= 0 && nextIdx < allStats.length) openSpotlight(allStats[nextIdx].sid);
+      }
+    }
+    return;
+  }
+
+  if (event.key === "ArrowRight" || event.key === "PageDown") {
+    event.preventDefault();
+    stepPresenter(1);
+  } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
+    event.preventDefault();
+    stepPresenter(-1);
+  } else if (event.key >= "1" && event.key <= "5") {
+    event.preventDefault();
+    setPresentStage(PRESENT_STAGES[Number(event.key) - 1]);
+  } else if (event.key === "0" || event.key === "u" || event.key === "U") {
+    event.preventDefault();
+    if (presentStage !== "map") setPresentStage("map");
+    reportMap.selectGroup(null);
+  } else if (/^[a-eA-E]$/.test(event.key)) {
+    const gIds = reportMap.getGroupIds();
+    const gIdx = event.key.toUpperCase().charCodeAt(0) - 65;
+    if (gIdx >= 0 && gIdx < gIds.length) {
+      event.preventDefault();
+      if (presentStage !== "map") setPresentStage("map");
+      reportMap.selectGroup(gIds[gIdx]);
+    }
+  } else if (event.key === "t" || event.key === "T") {
+    event.preventDefault();
+    setPresentTheme(presentTheme === "dark" ? "light" : "dark");
+  } else if (event.key === "r" || event.key === "R") {
+    event.preventDefault();
+    refresh({ force: true }).catch((e) => fail(e.message));
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    if (presentStage !== "map") setPresentStage("map");
+    reportMap.selectGroup(null);
+  }
+});
+
 (async () => {
+  const params = new URLSearchParams(location.search);
+  const initialStage = params.get("stage") || "map";
+  presentTheme = params.get("theme") === "dark" ? "dark" : "light";
+  setPresentMode(params.get("present") === "1", { stage: initialStage });
+
   if (!convId) return fail(t("app.badUrl"));
   try {
     await refresh();

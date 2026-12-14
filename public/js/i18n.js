@@ -94,6 +94,7 @@ export const STRINGS = {
     "Each dot is one participant: the more similarly two people voted, the closer they sit, and colors mark groups of like-minded voters. Participants with too few votes yet don't appear.",
   ],
   "r.mapEmpty": ["投票的人夠多之後，這裡會長出意見地圖。", "The map appears once enough people have voted."],
+  "r.mapDownsampled": ["地圖顯示 {shown} / {total} 位參與者", "Showing {shown} of {total} participants on map"],
   "r.youNote": ["標著「你」的深色圓點，就是你的位置。", "The dark dot labeled \"You\" is where you are."],
   "r.consensusTitle": ["跨群共識", "Common ground"],
   "r.consensusHint": [
@@ -130,7 +131,7 @@ export const STRINGS = {
   "r.allEmpty": ["還沒有意見。", "No statements yet."],
   "r.counts": [
     "{ap}% 同意（{a}）· {dp}% 不同意（{d}）· 略過 {p}",
-    "{ap}% agree ({a}) · {dp}% disagree ({d}) · pass {p}",
+    "{ap}% agree ({a}) · {dp}% disagree ({d}) · {p} pass",
   ],
   "r.participate": ["去投票", "Vote now"],
   "r.refresh": ["重新整理結果", "Refresh"],
@@ -160,6 +161,61 @@ export const STRINGS = {
     "Same format as the comments.csv from a pol.is report, ready for AI sensemaking tools; authors are anonymized as sequence numbers.",
   ],
   "r.exportSensemaker": ["試試 vTaiwan Sensemaker →", "Try vTaiwan Sensemaker →"],
+  "r.presentMode": ["簡報模式", "Present mode"],
+  "r.exitPresentMode": ["退出簡報模式", "Exit present mode"],
+  "r.stageMap": ["意見地圖", "Map"],
+  "r.stageTensions": ["張力與提問", "Tensions"],
+  "r.stageBridging": ["橋接排序", "Bridging"],
+  "r.stageSummary": ["重點綜整", "Summary"],
+  "r.stageAll": ["全部意見", "All cards"],
+  "r.presentPrev": ["上一步", "Prev"],
+  "r.presentNext": ["下一步", "Next"],
+  "r.presentDark": ["深色", "Dark"],
+  "r.presentLight": ["淺色", "Light"],
+  "r.spotlightClose": ["關閉", "Close"],
+  "r.votesTotal": ["共 {n} 票", "{n} votes"],
+  "r.tallyShort": ["{a} 同意 · {d} 不同意 · {p} 略過／{n}", "{a} agree · {d} disagree · {p} pass / {n}"],
+  "r.passWord": ["略過", "pass"],
+  "r.tensionsPage": ["第 {page}／{total} 頁", "Page {page} of {total}"],
+  "r.onMap": ["{n} 人入圖", "{n} on map"],
+  "r.diverseTensionsTitle": ["多元張力光譜", "Diverse tension spectrum"],
+  "r.diverseTensionsHint": [
+    "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
+    "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing uncommon ground.",
+  ],
+  "r.diverseTensionsCoverage": [
+    "精選 {count} 則立場 · 涵蓋 {pct}%（{covered}／{total} 人）",
+    "{count} stances · covers {pct}% ({covered}/{total} placed)",
+  ],
+  "r.stanceAgree": ["同意立場 · {pct}%", "Agree stance · {pct}%"],
+  "r.stanceDisagree": ["不同意立場 · {pct}%", "Disagree stance · {pct}%"],
+
+  // 互動意見地圖與即時群組檢視
+  "m.liveTitle": ["即時意見地圖", "Live opinion map"],
+  "m.fullReport": ["完整報告", "Full report"],
+  "m.interactHint": [
+    "點選群組查看該群摘要；回到「罕見共識」可同時瀏覽跨群共識與多元張力。",
+    "Click a group to inspect its summary, or return to Uncommon Ground for both shared principles and diverse tensions.",
+  ],
+  "m.uncommonGround": ["罕見共識", "Uncommon ground"],
+  "m.uncommonHint": [
+    "不同立場群組之間依然共同認同的原則與意見。",
+    "Principles and statements shared across otherwise divided groups.",
+  ],
+  "m.backToUncommon": ["回到罕見共識", "Show uncommon ground"],
+  "m.yourGroup": ["你的群組", "Your group"],
+  "m.voteToAppear": [
+    "投下第一票後，地圖會即時顯示「你」所在的位置。",
+    "Cast a vote to see where you land on the map.",
+  ],
+  "m.youTentative": [
+    "已依你目前的 {voted} 票暫時定位在第 {label} 群（繼續投票會即時移動）。",
+    "Early placement in Group {label} after {voted} vote(s) — keeps updating live as you vote.",
+  ],
+  "m.youCluster": [
+    "你的位置在第 {label} 群（已投 {voted} 票）。",
+    "You are placed in Group {label} ({voted} votes).",
+  ],
   // 管理頁
   "a.title": ["管理頁", "Host controls"],
   "a.manage": ["管理：{title}", "Hosting: {title}"],
@@ -297,7 +353,8 @@ export function t(key, vars = {}) {
   const entry = STRINGS[key];
   let text = entry ? entry[lang === "en" ? 1 : 0] : key;
   for (const [name, value] of Object.entries(vars)) {
-    text = text.replaceAll(`{${name}}`, String(value));
+    const replacement = String(value);
+    text = text.replaceAll(`{${name}}`, () => replacement);
   }
   return text;
 }

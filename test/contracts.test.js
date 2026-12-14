@@ -3,8 +3,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { accessibleTextColor, el, statementRowAttrs } from "../public/js/common.js";
+import { projectLocalParticipant } from "../public/js/opinion-map.js";
 import { resolveQueueName } from "../scripts/ensure-queue.mjs";
-import { STRINGS } from "../public/js/i18n.js";
+import { STRINGS, t } from "../public/js/i18n.js";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const stripJsonc = (text) =>
@@ -457,8 +458,10 @@ describe("結果頁無障礙、樣式與 CSP 合約", () => {
 
   it("意見地圖沿用寬版柔和色雲，群體卡片在地圖下方自適應排列", () => {
     const css = read("public/style.css");
-    const js = read("public/js/report.js");
+    const reportJs = read("public/js/report.js");
+    const js = read("public/js/opinion-map.js");
 
+    expect(reportJs).toContain("./opinion-map.js");
     expect(js).toContain("const W = 860;");
     expect(js).toContain("const H = 520;");
     expect(js).toContain('id: "hull-blur"');
@@ -474,11 +477,12 @@ describe("結果頁無障礙、樣式與 CSP 合約", () => {
     const block = css.slice(rmIdx);
     expect(block).toMatch(/\.highlight-target[^{]*\{[^}]*animation:\s*none\s*!important/);
     expect(block).toMatch(/\.badge\.pulse[^{]*\{[^}]*animation:\s*none\s*!important/);
+    expect(block).toMatch(/\.you-pulse[^{]*\{[^}]*animation:\s*none\s*!important/);
     // 媒體區塊之後不得再有任何 animation: 宣告（否則後者覆蓋）
     const after = css.slice(rmIdx).replace(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\n\}/, "");
     expect(after).not.toMatch(/animation:\s*(?!none)/);
     // 所有帶 animation 的規則都在覆寫區塊之前
-    for (const sel of [".highlight-target", ".badge.pulse", ".map-svg circle.dot"]) {
+    for (const sel of [".highlight-target", ".badge.pulse", ".map-svg circle.dot", ".you-pulse"]) {
       const declIdx = css.search(new RegExp(sel.replace(/[.]/g, "\\.") + "\\s*\\{[^}]*animation:\\s*[a-z-]+\\s"));
       expect(declIdx).toBeGreaterThan(-1);
       expect(declIdx).toBeLessThan(rmIdx);
@@ -581,5 +585,220 @@ describe("agent 引導檔案", () => {
     expect(agent).toContain("/api/conversations");
     const skill = read("skills/pocket-polis/SKILL.md");
     expect(skill).toMatch(/^---\nname: pocket-polis/);
+  });
+});
+
+describe("即時互動意見地圖與本地投影（#live-map-section / opinion-map.js）", () => {
+  it("projectLocalParticipant 從第 1 票即開始即時投影並隨投票移動分群，0 票回傳 null", () => {
+    const model = {
+      sids: [1, 2, 3, 4],
+      colMeans: [0, 0, 0, 0],
+      comp1: [1, 1, -1, -1],
+      comp2: [0.5, -0.5, 0.5, -0.5],
+      groupCenters: [
+        [2, 0],
+        [-2, 0],
+      ],
+    };
+    expect(projectLocalParticipant({}, model, 1, 4)).toBeNull();
+    expect(projectLocalParticipant(null, model, 1, 4)).toBeNull();
+
+    const p1 = projectLocalParticipant({ "1": 1 }, model, 1, 4);
+    expect(p1).not.toBeNull();
+    expect(p1.tentative).toBe(true);
+    expect(p1.nVoted).toBe(1);
+    expect(p1.group).toBe(0);
+    expect(p1.x).toBeCloseTo(2, 5);
+
+    const p2 = projectLocalParticipant({ "1": -1, "2": -1, "3": 1, "4": 1 }, model, 1, 4);
+    expect(p2).not.toBeNull();
+    expect(p2.tentative).toBe(false);
+    expect(p2.nVoted).toBe(4);
+    expect(p2.group).toBe(1);
+    expect(p2.x).toBeLessThan(0);
+    expect(p2.x).not.toBe(p1.x);
+  });
+
+  it("參與頁與結果頁皆掛載互動地圖控制器、Uncommon ground（罕見共識）檢視器與 CSP 合約", () => {
+    const participateHtml = read("public/participate.html");
+    const participateJs = read("public/js/participate.js");
+    const reportHtml = read("public/report.html");
+    const reportJs = read("public/js/report.js");
+    const opinionMapJs = read("public/js/opinion-map.js");
+
+    expect(participateHtml).toContain('id="live-map-section"');
+    expect(participateHtml).toContain('id="live-map-inspector"');
+    expect(reportHtml).toContain('id="map-inspector"');
+
+    expect(participateJs).toContain("createOpinionMapController");
+    expect(participateJs).toContain("liveMap.updateYou(localVotes)");
+    expect(participateJs).not.toContain("/results?pid=");
+    expect(reportJs).toContain("createOpinionMapController");
+
+    expect(STRINGS["m.uncommonGround"][0]).toContain("罕見共識");
+    expect(/el\(\s*["'][a-z0-9]+["']\s*,\s*\{[^}]*\bstyle\s*:/i.test(opinionMapJs)).toBe(false);
+    expect(opinionMapJs).not.toMatch(/Math\.(min|max)\(\.\.\./);
+    expect(reportJs).not.toMatch(/Math\.(min|max)\(\.\.\./);
+    expect(reportJs).not.toContain("innerHTML");
+    expect(opinionMapJs).not.toContain("innerHTML");
+  });
+
+  it("簡報模式（Zoom 螢幕分享與焦點放大鏡）與 /r/ 共享視圖契約", () => {
+    const html = read("public/report.html");
+    const css = read("public/style.css");
+    const reportJs = read("public/js/report.js");
+    const opinionMapJs = read("public/js/opinion-map.js");
+
+    expect(html).toContain('id="present-hud"');
+    expect(html).toContain('id="present-prev"');
+    expect(html).toContain('id="present-next"');
+    expect(html).toContain('class="rtl-flip"');
+    for (const stage of ["map", "tensions", "bridging", "summary", "all"]) {
+      expect(html).toContain(`data-stage="${stage}"`);
+    }
+    expect(html).toContain('id="statement-spotlight"');
+
+    // Latin-first font stack prevents stretched CJK hyphens in English mode; explicit CJK overrides follow
+    expect(css.indexOf('"SF Pro Text"')).toBeLessThan(css.indexOf('"PingFang TC"'));
+    expect(css).toContain(":lang(zh-Hant)");
+    expect(css).toContain('body.present-mode[data-present-theme="dark"]');
+    expect(css).toContain(".statement-spotlight");
+    expect(css).toMatch(/body\.present-mode \.tag\.agree\s*\{[^}]*background:\s*#15803d/);
+
+    expect(reportJs).toContain("function setPresentStage(");
+    expect(reportJs).toContain("function setPresentTheme(");
+    expect(reportJs).toContain("function stepPresenter(");
+    expect(reportJs).toContain("function openSpotlight(");
+    expect(reportJs).toContain('t("r.onMap"');
+    expect(reportJs).toContain('event.key === "t" || event.key === "T"');
+    expect(reportJs).toMatch(/if \(spotlightSid !== null\)[\s\S]*?event\.key === "Escape"[\s\S]*?closeSpotlight\(\)/);
+    expect(reportJs).toContain("map-canvas");
+
+    // /r/ 是共享視圖：不帶 pid、不做本地投影、不顯示「你」，確保每位閱覽者讀到同一份公開 /results 載荷
+    expect(reportJs).not.toContain("/results${query}");
+    expect(reportJs).not.toContain("/results?pid=");
+    expect(reportJs).not.toContain("result.pcaModel");
+    expect(reportJs).not.toContain("projectLocalParticipant");
+    expect(reportJs).not.toContain("readLocalVotes");
+    expect(reportJs).not.toContain("you-note");
+    expect(html).not.toContain('id="you-note"');
+
+    expect(opinionMapJs).toMatch(/if \(!you\)\s*\{\s*if \(document\.body\?\.classList\.contains\("present-mode"\)\)/);
+    expect(opinionMapJs).toContain('dot.classList.toggle("is-dimmed", isDimmed)');
+    expect(opinionMapJs).toContain("drawCanvasDots(canvasNodeRef, mathResult.points, viewport.toScreen, W, H, selectedGroupId)");
+    expect(opinionMapJs).toContain("groupTally && groupTally.seen > 0");
+    expect(opinionMapJs).toContain("isPresent && kp.citedStatementIds?.length === 1 && primaryStmt?.text");
+  });
+
+  it("renderTensionCitations 僅於綜整與分群版本一致時才顯示分群同意率膠囊", () => {
+    const js = read("public/js/report.js");
+    const fnStart = js.indexOf("function renderTensionCitations(tn)");
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnEnd = js.indexOf("function renderGroupPortraits", fnStart);
+    const fnBody = js.slice(fnStart, fnEnd > fnStart ? fnEnd : fnStart + 2500);
+
+    expect(fnBody).toContain("isMathAligned");
+    expect(fnBody).toContain("currentSynthesis?.isStale");
+    expect(fnBody).toContain("currentSynthesis?.mathRevision");
+    expect(fnBody).toContain("currentMathResult?.computedAt");
+    expect(fnBody).toMatch(/if\s*\(\s*isMathAligned\s*&&\s*statA\b/);
+    expect(fnBody).toContain("tension-stat-compare");
+  });
+
+  it("i18n 插值保留字面 $& / $$ 且參與頁載入 localVotes 時過濾異常項目", () => {
+    const interpolated = t("a.manage", { title: "Price $$50 & $& literal" });
+    expect(interpolated).toContain("Price $$50 & $& literal");
+    expect(interpolated).not.toContain("{title}");
+
+    const participateJs = read("public/js/participate.js");
+    expect(participateJs).toContain("function sanitizeLocalVotes(");
+    expect(participateJs).toContain("VALID_VOTE_VALUES");
+  });
+
+  it("DiverseBJR 多元張力光譜收斂於罕見共識分頁、純文字 arXiv 引註（無外部連結）、立場色卡與無 innerHTML 契約", () => {
+    const reportHtml = read("public/report.html");
+    const reportJs = read("public/js/report.js");
+    const opinionMapJs = read("public/js/opinion-map.js");
+    const css = read("public/style.css");
+    const guideZh = read("public/guide.html");
+    const guideEn = read("public/guide-en.html");
+
+    expect(reportHtml).not.toContain('id="diverse-tensions-main"');
+    expect(reportHtml).toContain('id="diverse-tensions-present"');
+    expect(reportJs).toContain("function buildDiverseTensionsCard");
+    expect(reportJs).toContain("function renderDiverseTensions");
+    expect(reportJs).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(opinionMapJs).toContain("function buildDiverseTensionsSubSection");
+    expect(opinionMapJs).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(opinionMapJs).not.toContain("selectDiverse");
+    expect(opinionMapJs).not.toContain("diverse-pill");
+    expect(guideZh).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(guideEn).not.toContain("https://arxiv.org/abs/2602.15439");
+    expect(guideZh).toContain("arXiv:2602.15439");
+    expect(guideEn).toContain("arXiv:2602.15439");
+
+    // 罕見共識與群組代表卡依正反方向上色且癒合 50 字前綴截斷標題
+    expect(opinionMapJs).toContain("inspector-stmt-card");
+    expect(opinionMapJs).toContain("primaryStmt.text.startsWith(kp.title)");
+    expect(reportJs).toContain("primaryStmt.text.startsWith(kp.title)");
+    expect(css).toContain(".inspector-stmt-card.stance-agree");
+    expect(css).toContain(".inspector-stmt-card.stance-disagree");
+
+    expect(STRINGS["r.diverseTensionsTitle"]).toEqual(["多元張力光譜", "Diverse tension spectrum"]);
+    expect(STRINGS["r.diverseTensionsHint"][0]).toBe(
+      "不依賴分群切塊，以 DiverseBJR (arXiv:2602.15439) 挑出互不重複的分歧立場，與跨群共識互補。",
+    );
+    expect(STRINGS["r.diverseTensionsHint"][1]).toBe(
+      "Selected directly from contested statements via DiverseBJR (arXiv:2602.15439) without cluster slicing, complementing uncommon ground.",
+    );
+    expect(STRINGS["r.stanceAgree"][0]).toContain("立場");
+    expect(STRINGS["r.stanceAgree"][0]).toContain("{pct}");
+    expect(STRINGS["r.stanceAgree"][1].toLowerCase()).toContain("stance");
+    expect(STRINGS["r.stanceAgree"][1]).toContain("{pct}");
+    expect(STRINGS["r.stanceDisagree"][0]).toContain("立場");
+    expect(STRINGS["r.stanceDisagree"][0]).toContain("{pct}");
+    expect(STRINGS["r.stanceDisagree"][1].toLowerCase()).toContain("stance");
+    expect(STRINGS["r.stanceDisagree"][1]).toContain("{pct}");
+
+    for (const key of [
+      "m.interactHint",
+      "r.diverseTensionsTitle",
+      "r.diverseTensionsHint",
+      "r.diverseTensionsCoverage",
+      "r.stanceAgree",
+      "r.stanceDisagree",
+    ]) {
+      expect(STRINGS[key]).toHaveLength(2);
+      expect(STRINGS[key][0].length).toBeGreaterThan(0);
+      expect(STRINGS[key][1].length).toBeGreaterThan(0);
+    }
+
+    expect(reportJs).toContain("r.stanceAgree");
+    expect(reportJs).toContain("r.stanceDisagree");
+    expect(reportJs).not.toContain("stance.supportCount");
+    expect(opinionMapJs).toContain("r.stanceAgree");
+    expect(opinionMapJs).toContain("r.stanceDisagree");
+    expect(opinionMapJs).not.toContain("stance.supportCount");
+    expect(opinionMapJs).toContain("inspector-vote-bar");
+    expect(/el\(\s*["'][a-z0-9]+["']\s*,\s*\{[^}]*\bstyle\s*:/i.test(opinionMapJs)).toBe(false);
+    expect(reportJs).not.toContain("innerHTML");
+    expect(opinionMapJs).not.toContain("innerHTML");
+  });
+
+  it("即時輪詢端點與結果頁重整繞過瀏覽器快取並具單調 generatedAt 防回退", () => {
+    const participateJs = read("public/js/participate.js");
+    const reportJs = read("public/js/report.js");
+
+    expect(participateJs).toContain("function isOlderReadySynthesis(");
+    expect(participateJs).toContain("isOlderReadySynthesis(synthesisRes.value, currentLiveSynthesis)");
+    expect(participateJs).toMatch(/function refreshLiveMap\(\)[\s\S]*?const fetchOptions = \{ cache: "no-store" \};/);
+    expect(participateJs).toMatch(/api\(`\/api\/conversations\/\$\{convId\}`, \{ cache: "no-store" \}\)/);
+
+    expect(reportJs).toContain("function isOlderReadySynthesis(");
+    expect(reportJs).toContain("isOlderReadySynthesis(res, currentSynthesis)");
+    expect(reportJs).toContain("isOlderReadySynthesis(synthesisRes.value, currentSynthesis)");
+    expect(reportJs).toMatch(/function schedulePendingPoll\(\)[\s\S]*?\/synthesis\?lang=\$\{encodeURIComponent\(lang\)\}`[\s\S]*?cache:\s*"no-store"/);
+    expect(reportJs).toMatch(/function loadStatementTexts\(fetchOptions = \{\}\)[\s\S]*?\{\s*cache:\s*"no-store",\s*\.\.\.fetchOptions,?\s*\}/);
+    expect(reportJs).toMatch(/function refresh\(options = \{\}\)[\s\S]*?:\s*\{\s*cache:\s*"no-store"\s*\};/);
   });
 });

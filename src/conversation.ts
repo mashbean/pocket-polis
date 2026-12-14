@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { computeMath, privacySafeMathResult } from "./math/pipeline";
+import { computeMath, MIN_GROUP_STATS_SIZE, privacySafeMathResult } from "./math/pipeline";
 import { csvEscape, formatCommentsCsv, formatTttcCsv } from "./export";
 import type { MathResult, OpinionPoint, VoteRow, VoteValue } from "./math/types";
 import {
@@ -130,9 +130,54 @@ function aiClaimBlocksAttempt(raw: string | null, now: number): boolean {
   if (claim === "absent") return false;
   return now - claim.claimedAt < AI_ATTEMPT_WINDOW_MS;
 }
+
+function collectSynthesisCitedStatementIds(synthesis: SensemakingSynthesis): number[] {
+  const allCited: number[] = [];
+  if (Array.isArray(synthesis.overview?.citedStatementIds)) {
+    allCited.push(...synthesis.overview.citedStatementIds);
+  }
+  if (Array.isArray(synthesis.themes)) {
+    for (const th of synthesis.themes as {
+      statementIds?: number[];
+      primaryStatementIds?: number[];
+      secondaryStatementIds?: number[];
+    }[]) {
+      if (Array.isArray(th.statementIds)) allCited.push(...th.statementIds);
+      if (Array.isArray(th.primaryStatementIds)) allCited.push(...th.primaryStatementIds);
+      if (Array.isArray(th.secondaryStatementIds)) allCited.push(...th.secondaryStatementIds);
+    }
+  }
+  if (Array.isArray(synthesis.commonGround?.keyPoints)) {
+    for (const kp of synthesis.commonGround.keyPoints as { citedStatementIds?: number[] }[]) {
+      if (Array.isArray(kp.citedStatementIds)) allCited.push(...kp.citedStatementIds);
+    }
+  }
+  if (Array.isArray(synthesis.groupPortraits)) {
+    for (const gp of synthesis.groupPortraits as { citedStatementIds?: number[]; keyStances?: { sid: number }[] }[]) {
+      if (Array.isArray(gp.citedStatementIds)) allCited.push(...gp.citedStatementIds);
+      if (Array.isArray(gp.keyStances)) {
+        for (const stance of gp.keyStances) {
+          allCited.push(stance.sid);
+        }
+      }
+    }
+  }
+  if (Array.isArray(synthesis.tensions)) {
+    for (const t of synthesis.tensions as { citedStatementIds?: number[] }[]) {
+      if (Array.isArray(t.citedStatementIds)) allCited.push(...t.citedStatementIds);
+    }
+  }
+  return allCited;
+}
+
+function synthesisCitesUnapprovedStatements(synthesis: SensemakingSynthesis, approvedSids: Set<number>): boolean {
+  return collectSynthesisCitedStatementIds(synthesis).some((sid) => !approvedSids.has(sid));
+}
+
+export const SYNTHESIS_PENDING_TIMEOUT_MS = 5 * 60 * 1000;
 /** 已為此 revision 送過 Queue 訊息（送件失敗時清除）。防止逾時任務被同一 revision 重複送件。 */
 const SYNTHESIS_ENQUEUED_REVISION_KEY = "synthesis_enqueued_revision";
-const MATH_CACHE_SCHEMA_VERSION = 2;
+const MATH_CACHE_SCHEMA_VERSION = 4;
 
 interface MathCache {
   schemaVersion: number;
@@ -558,7 +603,40 @@ export class Conversation extends DurableObject<Env> {
       if (liveVotes !== cache.publicResult.nVotes) stale = true;
     }
 
-    if (stale) {
+    const missingDiverseTensions = Boolean(
+      cache &&
+        cache.publicResult.nParticipantsClustered >= 4 &&
+        cache.publicResult.diverseTensions === undefined,
+    );
+    const missingConsensusMinGroupProb = Boolean(
+      cache &&
+        cache.publicResult.k >= 2 &&
+        [
+          ...(cache.publicResult.consensus?.agree ?? []),
+          ...(cache.publicResult.consensus?.disagree ?? []),
+        ].some((c) => c.minGroupProb === undefined),
+    );
+    const hasUnsafeDiverseStance = Boolean(
+      cache?.publicResult.diverseTensions?.stances.length &&
+        (() => {
+          const totals = new Map(cache.publicResult.statementStats.map((s) => [s.sid, s.seen]));
+          return cache.publicResult.diverseTensions.stances.some((st) => {
+            const totalSeen = totals.get(st.sid);
+            if (totalSeen === undefined) return false;
+            let clusteredSeen = 0;
+            for (const g of cache.publicResult.groups) {
+              const cell = g.statementStats?.find((c) => c.sid === st.sid);
+              if (cell) clusteredSeen += cell.seen;
+            }
+            const residual = totalSeen - clusteredSeen;
+            return residual > 0 && residual < MIN_GROUP_STATS_SIZE;
+          });
+        })(),
+    );
+
+    if (!fresh || missingDiverseTensions || missingConsensusMinGroupProb || hasUnsafeDiverseStance) {
+      fresh = this.recompute(id, now);
+    } else if (stale) {
       const lastAt = Number(this.getMeta("mathComputedAt") ?? "0");
       const minInterval = mathMinIntervalMs(cache?.publicResult.nVotes ?? 0);
       if (cache && now - lastAt < minInterval) {
@@ -639,6 +717,21 @@ export class Conversation extends DurableObject<Env> {
     }
   }
 
+  private getPreservableAiSynthesis(approvedSids: Set<number>): SensemakingSynthesis | null {
+    const existing = this.readReadySynthesis();
+    if (
+      !existing ||
+      existing.status !== "ready" ||
+      existing.generationMode !== "ai" ||
+      existing.model === "deterministic" ||
+      !isSynthesisPrivacyCurrent(existing) ||
+      synthesisCitesUnapprovedStatements(existing, approvedSids)
+    ) {
+      return null;
+    }
+    return existing;
+  }
+
   private persistDeterministicReady(
     lang: "zh" | "en",
     title: string,
@@ -647,8 +740,22 @@ export class Conversation extends DurableObject<Env> {
     mathRevision: number,
     now: number,
   ): SensemakingSynthesis {
+    const approvedSids = new Set(statements.map((s) => s.sid));
+    const preserved = this.getPreservableAiSynthesis(approvedSids);
+    if (preserved) {
+      this.setMeta("synthesis_pending", "");
+      return {
+        ...dropUnreportableGroups(preserved, mathResult),
+        isStale: preserved.mathRevision !== mathRevision,
+      };
+    }
     const existing = this.readReadySynthesis();
-    if (existing && existing.mathRevision === mathRevision && isSynthesisPrivacyCurrent(existing)) {
+    if (
+      existing &&
+      existing.mathRevision === mathRevision &&
+      isSynthesisPrivacyCurrent(existing) &&
+      !synthesisCitesUnapprovedStatements(existing, approvedSids)
+    ) {
       this.setMeta("synthesis_pending", "");
       return existing;
     }
@@ -701,6 +808,7 @@ export class Conversation extends DurableObject<Env> {
     }
 
     const currentRevision = math.result.computedAt;
+    const approvedSids = new Set(statements.map((s) => s.sid));
     const rawCache = this.getMeta("synthesis_data");
     let cached: SensemakingSynthesis | null = null;
     if (rawCache) {
@@ -721,8 +829,15 @@ export class Conversation extends DurableObject<Env> {
             );
             return { response: det };
           }
-          // 當前版本仍需深層隱私再驗證（keyStance、張力引用、Distinctive 主題）
-          cached = dropUnreportableGroups(cached, math.result);
+          // 若舊綜整引用已被審核撤銷的陳述，不應繼續公開該 prose / citations（且 citation 按鈕已無法定位）
+          if (synthesisCitesUnapprovedStatements(cached, approvedSids)) {
+            cached = null;
+          } else {
+            // 當前版本仍需深層隱私再驗證（keyStance、張力引用、Distinctive 主題）
+            cached = dropUnreportableGroups(cached, math.result);
+          }
+        } else {
+          cached = null;
         }
       } catch {
         cached = null;
@@ -731,61 +846,42 @@ export class Conversation extends DurableObject<Env> {
 
     // 1. 若已有快取
     if (cached && cached.status === "ready") {
-      // 資料完全未變更：快取永遠有效且為最新 (isStale = false)
-      if (cached.mathRevision === currentRevision) {
+      const isDeterministicFallback =
+        cached.model === "deterministic" || cached.generationMode === "deterministic";
+      // 資料完全未變更：AI 綜整永遠有效且為最新 (isStale = false)。
+      // 若為冷卻期內寫入的 deterministic 暫代快取且尚未送過本版 AI 任務，
+      // 滿 24 小時新鮮度窗後允許往下自動排程升級為 AI 綜整（避免永久鎖死在統計摘要）。
+      if (!isDeterministicFallback && cached.mathRevision === currentRevision) {
         return { response: { ...cached, isStale: false } };
       }
 
-      // 資料有變動：未滿 24 小時前，正常走 stale，但若舊綜整引用已被審核撤銷的陳述，
-      // 不應繼續公開該 prose / citations（且 citation 按鈕已無法定位），直接跳過 stale 並讓後續邏輯重建
+      // 資料有變動（或 deterministic 暫代快取等待冷卻期滿）：未滿 24 小時前沿用已驗證快取
       const ONE_DAY_MS = 24 * 60 * 60 * 1000;
       if (now - cached.generatedAt < ONE_DAY_MS) {
-        const currentSids = new Set(statements.map((s) => s.sid));
-        const citesRejected = (() => {
-          const allCited: number[] = [];
-          if (Array.isArray(cached.overview?.citedStatementIds)) allCited.push(...cached.overview.citedStatementIds);
-          if (Array.isArray(cached.themes)) {
-            for (const th of cached.themes as { statementIds?: number[]; primaryStatementIds?: number[]; secondaryStatementIds?: number[] }[]) {
-              if (Array.isArray(th.statementIds)) allCited.push(...th.statementIds);
-              if (Array.isArray(th.primaryStatementIds)) allCited.push(...th.primaryStatementIds);
-              if (Array.isArray(th.secondaryStatementIds)) allCited.push(...th.secondaryStatementIds);
-            }
-          }
-          if (Array.isArray(cached.commonGround?.keyPoints)) {
-            for (const kp of cached.commonGround.keyPoints as { citedStatementIds?: number[] }[]) {
-              if (Array.isArray(kp.citedStatementIds)) allCited.push(...kp.citedStatementIds);
-            }
-          }
-          if (Array.isArray(cached.groupPortraits)) {
-            for (const gp of cached.groupPortraits as { citedStatementIds?: number[]; keyStances?: { sid: number }[] }[]) {
-              if (Array.isArray(gp.citedStatementIds)) allCited.push(...gp.citedStatementIds);
-              if (Array.isArray(gp.keyStances)) allCited.push(...gp.keyStances.map((k) => k.sid));
-            }
-          }
-          if (Array.isArray(cached.tensions)) {
-            for (const t of cached.tensions as { citedStatementIds?: number[] }[]) {
-              if (Array.isArray(t.citedStatementIds)) allCited.push(...t.citedStatementIds);
-            }
-          }
-          return allCited.some((sid) => !currentSids.has(sid));
-        })();
-        if (!citesRejected) {
-          return { response: { ...cached, isStale: true } };
-        }
-        // 引用已被撤銷的內容：不回傳 stale，下方將依當前公開結果重建（不再走 24 小時寬限）
+        return { response: { ...cached, isStale: cached.mathRevision !== currentRevision } };
+      }
+
+      // 已滿 24 小時：若為同一 revision 且先前已送過 AI 任務（逾時／預算耗盡結案），
+      // 保留不重送契約直接回傳；未曾送件者則往下排程升級。
+      if (
+        isDeterministicFallback &&
+        cached.mathRevision === currentRevision &&
+        this.getMeta(SYNTHESIS_ENQUEUED_REVISION_KEY) === String(currentRevision)
+      ) {
+        return { response: { ...cached, isStale: false } };
       }
 
       // 已滿 24 小時：可進行一次每日刷新
     }
 
-    // 2. 檢查失敗退避（若先前失敗且未過 retryAfter，回傳 unavailable 或舊快取）
+    // 2. 檢查失敗退避（若先前失敗且未過 retryAfter，有有效快取則續用舊快取，否則回傳 unavailable）
     const rawFailure = this.getMeta("synthesis_failure");
     if (rawFailure) {
       try {
         const failure = JSON.parse(rawFailure) as { failedAt: number; retryAfter: number; reason: string };
         if (now < failure.retryAfter) {
-          if (cached) {
-            return { response: { ...cached, isStale: true } };
+          if (cached && cached.status === "ready") {
+            return { response: { ...cached, isStale: cached.mathRevision !== currentRevision } };
           }
           return {
             response: {
@@ -795,6 +891,7 @@ export class Conversation extends DurableObject<Env> {
             },
           };
         }
+        this.setMeta("synthesis_failure", "");
       } catch {
         this.setMeta("synthesis_failure", "");
       }
@@ -805,8 +902,7 @@ export class Conversation extends DurableObject<Env> {
     if (rawPending) {
       try {
         const pending = JSON.parse(rawPending) as { jobId: string; sourceRevision: number; startedAt: number };
-        const PENDING_TIMEOUT_MS = 15 * 60 * 1000;
-        if (now - pending.startedAt < PENDING_TIMEOUT_MS) {
+        if (now - pending.startedAt < SYNTHESIS_PENDING_TIMEOUT_MS) {
           if (cached) {
             return { response: { ...cached, isStale: true, refreshPending: true } };
           }
@@ -846,7 +942,7 @@ export class Conversation extends DurableObject<Env> {
     }
 
     // 4. 發起新生成任務——每個 revision 最多送件一次（文件承諾的 4 次 Queue 操作上限）。
-    // 已送件但 15 分鐘逾時的任務（consumer 延遲、重試耗盡）不再重送：直接以確定性摘要結案。
+    // 已送件但 5 分鐘逾時的任務（consumer 延遲、重試耗盡）不再重送：直接以確定性摘要結案。
     if (this.getMeta(SYNTHESIS_ENQUEUED_REVISION_KEY) === String(currentRevision)) {
       if (cached && cached.status === "ready" && cached.mathRevision === currentRevision) {
         return { response: cached };
@@ -1010,6 +1106,33 @@ export class Conversation extends DurableObject<Env> {
 
     this.setMeta(SYNTHESIS_AI_CLAIM_KEY, JSON.stringify({ claimedAt: now, jobId }));
 
+    const preserveAiOverTransientFailure = (): boolean => {
+      if (!stillCurrentJob()) return true;
+      const preserved = this.getPreservableAiSynthesis(new Set(statements.map((s) => s.sid)));
+      if (!preserved) return false;
+      this.setMeta("synthesis_pending", "");
+      this.setMeta(SYNTHESIS_ENQUEUED_REVISION_KEY, "");
+      const liveClaim = parseAiClaim(this.getMeta(SYNTHESIS_AI_CLAIM_KEY));
+      if (liveClaim !== "absent" && liveClaim !== "malformed" && liveClaim.jobId === jobId) {
+        this.setMeta(SYNTHESIS_AI_CLAIM_KEY, "");
+      }
+      this.setMeta(
+        "synthesis_failure",
+        JSON.stringify({
+          failedAt: now,
+          retryAfter: now + 30_000,
+          reason: "transient_ai_fallback",
+        }),
+      );
+      console.warn(
+        JSON.stringify({
+          event: "conversation.synthesis_preserved_ai_over_deterministic",
+          preservedGeneratedAt: preserved.generatedAt,
+        }),
+      );
+      return true;
+    };
+
     try {
       const response = await generateSensemaking({
         ai: this.env.AI,
@@ -1036,6 +1159,11 @@ export class Conversation extends DurableObject<Env> {
       }
 
       if (response.status === "ready") {
+        if (response.model === "deterministic" || response.generationMode === "deterministic") {
+          if (preserveAiOverTransientFailure()) {
+            return { ok: true };
+          }
+        }
         this.setMeta("synthesis_data", JSON.stringify(response));
         this.setMeta("synthesis_pending", "");
         this.setMeta("synthesis_failure", "");
@@ -1047,9 +1175,15 @@ export class Conversation extends DurableObject<Env> {
         return { ok: true };
       }
       console.error("AI synthesis unavailable:", response.status === "unavailable" ? response.reason : response);
+      if (preserveAiOverTransientFailure()) {
+        return { ok: true };
+      }
       return finishDeterministic();
     } catch (error) {
       console.error("AI synthesis job error:", error);
+      if (preserveAiOverTransientFailure()) {
+        return { ok: true };
+      }
       return finishDeterministic();
     }
   }
@@ -1117,15 +1251,21 @@ export class Conversation extends DurableObject<Env> {
     const status = action === "approve" ? "approved" : "rejected";
     if (prevStatus === status) return { ok: true };
     this.sql().exec(`UPDATE statements SET status = ? WHERE sid = ?`, status, sid);
-    this.markDirty(Date.now());
-    // 審核狀態變更會立即影響 publicStatements()，但舊綜整的 prose / citations 仍可能引用已撤銷內容：
-    // 不應走 24 小時 stale 快取，直接失效並讓下次 GET 依當前公開結果重建（確定性或重送）。
-    const now = Date.now();
-    void now; // 僅為語意，實際失效不依賴 now
-    this.setMeta("synthesis_data", "");
-    this.setMeta("synthesis_pending", "");
-    this.setMeta("synthesis_failure", "");
-    this.setMeta(SYNTHESIS_ENQUEUED_REVISION_KEY, "");
+    const revokingApproved = prevStatus === "approved" && status === "rejected";
+    if (revokingApproved) {
+      this.markDirty(Date.now());
+      // 撤銷已核准陳述會使舊綜整的 prose / citations 可能引用已下架內容：
+      // 立即清除綜整與退避快取，不走 24 小時 stale。
+      this.setMeta("synthesis_data", "");
+      this.setMeta("synthesis_pending", "");
+      this.setMeta("synthesis_failure", "");
+      this.setMeta(SYNTHESIS_ENQUEUED_REVISION_KEY, "");
+    } else if (status === "approved") {
+      this.markDirty(Date.now());
+      // 核准新陳述不會讓既有綜整引用遭撤銷內容：保留現有 AI 綜整直到下次冷卻期滿刷新。
+      this.setMeta(SYNTHESIS_ENQUEUED_REVISION_KEY, "");
+    }
+    // pending -> rejected 未動到公開陳述或投票矩陣：保留既有綜整與 dirty 狀態。
     return { ok: true };
   }
 
