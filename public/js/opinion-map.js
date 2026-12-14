@@ -513,7 +513,7 @@ export function createOpinionMapController(options) {
         }),
         el("p", {
           class: "muted map-inspector-sub",
-          text: tf(
+          text: mathResult?.k === 1 ? t("r.singleGroup") : tf(
             "m.uncommonHint",
             "不同立場群組之間依然共同認同的原則與意見。",
             "Principles and statements shared across otherwise divided groups.",
@@ -904,7 +904,6 @@ export function createOpinionMapController(options) {
     for (const g of groups) {
       const gPoints = mathResult.points.filter((p) => p.group === g.id).map(viewport.toScreen);
       groupScreenPts.set(g.id, gPoints);
-      if (groups.length < 2 && (mathResult.k ?? groups.length) < 2) continue;
       const color = groupColor(g.id);
       const clusterGroup = svgEl("g", {
         class: "map-cluster",
@@ -978,7 +977,7 @@ export function createOpinionMapController(options) {
     }
 
     // Layer 3: clickable high-contrast pill badges (non-occluding + pairwise collision guard)
-    if (groups.length >= 2 || (mathResult.k ?? 0) >= 2) {
+    if (groups.length > 0) {
       const placedChips = [];
       for (const g of groups) {
         const gPoints = groupScreenPts.get(g.id) || [];

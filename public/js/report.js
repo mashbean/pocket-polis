@@ -974,7 +974,7 @@ function renderGroups(result) {
   const container = document.getElementById("groups-container");
   container.replaceChildren();
   if (result.k < 2) {
-    container.append(el("p", { class: "muted card", text: t("r.groupsEmpty") }));
+    container.append(el("p", { class: "muted card", text: t(result.k === 1 ? "r.singleGroup" : "r.groupsEmpty") }));
     return;
   }
   for (const g of result.groups) {

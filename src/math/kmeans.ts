@@ -194,8 +194,9 @@ export function selectK(
  * 官方 polis 的兩段式分群：參與者超過 100 人時先做 k=100 的 base
  * clustering，再對 base center（以群大小加權）做 2..5 群的分群，
  * 以 silhouette 選 k。100 人以下直接對參與者分群。
- * （偏差：官方對 base center 算 silhouette 時的加權細節未公開，
- * 這裡用未加權 silhouette。）
+ * base center 以所代表的人數加權，避免稀疏區域左右群數選擇。
+ * 只有 silhouette >= 0.5 且每群至少兩人的候選才視為可區分的群，
+ * 否則保留一個大群；k-smoothing 亦不得保留弱分群。
  */
 export function chooseGroups(
   points: Point[],
@@ -230,7 +231,10 @@ export function chooseGroups(
   const candidates: { k: number; result: KMeansResult; sil: number }[] = [];
   for (let k = 2; k <= kMax; k++) {
     const result = kmeans(basePoints, baseWeights, k, rng);
-    candidates.push({ k, result, sil: silhouette(basePoints, result.assignments, k) });
+    const sil = silhouette(basePoints, result.assignments, k, baseWeights);
+    const sizes = new Array<number>(k).fill(0);
+    result.assignments.forEach((group, i) => { sizes[group]! += baseWeights[i]!; });
+    if (sil >= 0.5 && sizes.every((size) => size >= 2)) candidates.push({ k, result, sil });
   }
   if (candidates.length === 0) {
     return {

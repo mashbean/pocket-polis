@@ -183,7 +183,8 @@ function synthesisCitesUnapprovedStatements(synthesis: SensemakingSynthesis, app
 export const SYNTHESIS_PENDING_TIMEOUT_MS = 5 * 60 * 1000;
 /** 已為此 revision 送過 Queue 訊息（送件失敗時清除）。防止逾時任務被同一 revision 重複送件。 */
 const SYNTHESIS_ENQUEUED_REVISION_KEY = "synthesis_enqueued_revision";
-const MATH_CACHE_SCHEMA_VERSION = 4;
+// Recompute even structurally complete v4 snapshots under the new grouping policy.
+const MATH_CACHE_SCHEMA_VERSION = 5;
 
 interface MathCache {
   schemaVersion: number;

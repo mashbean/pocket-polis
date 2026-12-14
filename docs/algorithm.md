@@ -20,9 +20,9 @@
 ### 3. 分群（`kmeans.ts`）
 
 - 參與者 >100 時先做 k=100 的 base clustering，再對 base centers（以群大小加權）分群；≤100 直接分。
-- 群數 k 從 2 到 5 逐一嘗試，以 **silhouette 係數**最高者為準（官方相同）。
+- 群數 k 從 2 到 5 逐一嘗試。僅保留 silhouette ≥ 0.5 且每群至少 2 人的候選，再依 silhouette 與前次群數選定 k。
 - k-means：k-means++ 初始化、加權 Lloyd 迭代、空群修補、4 次重啟取 inertia 最低。
-- 參與者不足 4 人或所有點重合時不分群（k=1），只出地圖不出群報告。
+- 入圖人數不足 4 人、所有點重合、無合格候選，或選定分群解釋的原始投票變異不足三分之二時，入圖者以單群（k=1）呈現。單群不代表全體一致。
 
 ### 4. 代表性陳述（`repness.ts`）
 
@@ -57,7 +57,7 @@ Community Notes／Agora 那一類 bridging-based ranking 的單因子版：`r_ij
 
 | 項目 | 官方 | 本實作 | 理由 |
 |---|---|---|---|
-| base clustering 的 silhouette | 對 base centers 的加權細節未見於公開文獻 | 未加權 silhouette | 實測（[validation-opendata.md](validation-opendata.md)）：未加權在 3/4 開放資料集選中官方的 k；加權版反而誤選 |
+| base clustering 的 silhouette | 對 base centers 的加權細節未見於公開文獻 | 依 base center 代表人數加權 | 避免稀疏區域左右群數選擇。先前的[開放資料驗證](validation-opendata.md)使用舊版規則 |
 | k 的選擇 | 線上 k-smoothing（k 只在 silhouette 明顯改善時改變，路徑依賴） | 已實作同款 k-smoothing（buffer 0.02，`selectK`）：線上重算時保留前一次的 k，除非新 k 明顯更好；批次（無歷史）仍取最高分 | 批次驗證在稀疏資料上仍可能比官方細分（見 football-concussions 案例，purity 0.835 顯示是再細分而非亂分） |
 | comment routing | 帶 extremity 等因子的 priority 公式 | `1/(1+票數)` 加權隨機 | 簡化；效果同向（新句優先） |
 | PCA 增量更新 | EMPCA 增量演算法（票進來就更新） | 每次全量重算＋快取（變動後最快 2 秒一次） | 規模目標內全量重算 <1s，簡單勝出 |
