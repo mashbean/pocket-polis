@@ -20,9 +20,9 @@
 ### 3. 分群（`kmeans.ts`）
 
 - 參與者 >100 時先做 k=100 的 base clustering，再對 base centers（以群大小加權）分群；≤100 直接分。
-- 群數 k 從 2 到 5 逐一嘗試，以 **silhouette 係數**最高者為準（官方相同）。
+- 群數 k 從 2 到 5 逐一嘗試。僅保留 silhouette ≥ 0.5 且每群至少 2 人的候選，再依 silhouette 與前次群數選定 k。
 - k-means：k-means++ 初始化、加權 Lloyd 迭代、空群修補、4 次重啟取 inertia 最低。
-- 參與者不足 4 人或所有點重合時不分群（k=1），只出地圖不出群報告。
+- 入圖人數不足 4 人、所有點重合、無合格候選，或選定分群解釋的原始投票變異不足三分之二時，入圖者以單群（k=1）呈現。單群不代表全體一致。
 
 ### 4. 代表性陳述（`repness.ts`）
 
@@ -44,6 +44,10 @@
 
 Community Notes／Agora 那一類 bridging-based ranking 的單因子版：`r_ij ≈ μ + a_i + b_j + f_i·g_j`（agree=1、disagree=-1、pass=0，未投不計），交替最小平方加 L2 正則化（截距 0.03、因子 0.15）跑 40 輪，亂數種子由對話 id 與票數決定，結果可重現。`b_j` 是扣掉立場軸之後的同意程度（橋接分數），`|g_j|` 正規化後是極化度。同樣的原始同意率，被單一陣營撐起來的陳述分數較低、極化度較高。只輸出陳述層級的 `score`、`polarity`、票數，不輸出參與者的 `a`、`f`；納入分群者不足 4 人或陳述票數低於 max(3, 10%) 者不列。與第 5 節的 group-aware consensus 互補：那一個看「每一群都傾向同一邊」，這一個不依賴分群結果。
 
+### 5c. 多元張力光譜（`diverse-bjr.ts`）
+
+與跨群共識／橋接排序分工處理非共識面：針對存在實質正反分歧（`seen >= max(4, min(20, ceil(0.1*n)))` 且少數側比例 `min(agrees, disagrees) / seen >= 0.15`，依少數側比例降冪最多取前 32 則）的陳述，將 `agree` 與 `disagree` 極性各自編碼為獨立候選立場（單側票數至少 3 票）與壓縮 `Uint32Array` bitset，於其上執行雙極版 **DiverseBJR**（Diversity-aware Balanced Justified Representation；參考 Salim Hafid、Manon Berriche 與 Jean-Philippe Cointet 2026 年論文 [arXiv:2602.15439](https://arxiv.org/abs/2602.15439) 與 [audreyt/diversebjr](https://github.com/audreyt/diversebjr) 實作）。演算法上限取 `targetK = 5`、`ε = 0.55`（成對 Jaccard 距離 `<= 0.55` 視為同質鄰居）：Stage 1 依均衡配額 `r_t = floor(n/k) (+1)` 優先於非鄰居中擇支持最高立場（若非鄰居已無達標者再退回全體達標者以保留 BJR 保證），每次選後以貪婪可行性模擬器確認後續配額仍可滿足才將鄰居標記排除；Stage 2 在非鄰居中最大化尚未被覆蓋的新參與者數，若無任何新增涵蓋即提前停止。公開輸出經 `privacySafeMathResult` 把關，確保納入分群者 `< k` 或任一立場支持／曝光不足 `k` 時不公開。
+
 ### 6. 陳述路由（`conversation.ts`）
 
 下一句抽選：在參與者未投過的已核准陳述中，以 `1/(1+已得票數)` 加權隨機——票少的新陳述優先曝光。
@@ -52,7 +56,7 @@ Community Notes／Agora 那一類 bridging-based ranking 的單因子版：`r_ij
 
 | 項目 | 官方 | 本實作 | 理由 |
 |---|---|---|---|
-| base clustering 的 silhouette | 對 base centers 的加權細節未見於公開文獻 | 未加權 silhouette | 實測（[validation-opendata.md](validation-opendata.md)）：未加權在 3/4 開放資料集選中官方的 k；加權版反而誤選 |
+| base clustering 的 silhouette | 對 base centers 的加權細節未見於公開文獻 | 依 base center 代表人數加權 | 避免稀疏區域左右群數選擇。先前的[開放資料驗證](validation-opendata.md)使用舊版規則 |
 | k 的選擇 | 線上 k-smoothing（k 只在 silhouette 明顯改善時改變，路徑依賴） | 已實作同款 k-smoothing（buffer 0.02，`selectK`）：線上重算時保留前一次的 k，除非新 k 明顯更好；批次（無歷史）仍取最高分 | 批次驗證在稀疏資料上仍可能比官方細分（見 football-concussions 案例，purity 0.835 顯示是再細分而非亂分） |
 | comment routing | 帶 extremity 等因子的 priority 公式 | `1/(1+票數)` 加權隨機 | 簡化；效果同向（新句優先） |
 | PCA 增量更新 | EMPCA 增量演算法（票進來就更新） | 每次全量重算＋快取（變動後最快 2 秒一次） | 規模目標內全量重算 <1s，簡單勝出 |

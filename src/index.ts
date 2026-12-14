@@ -62,6 +62,45 @@ export default {
 
 // ---- Workers Cache Wrapper ----
 
+const CACHED_CC_HEADER = "X-Pocket-Polis-CC";
+
+/**
+ * Restore the Worker's intended Cache-Control on Cache API hits.
+ * Cloudflare's `caches.default` applies the zone's default Browser Cache TTL
+ * (often 4 hours / `max-age=14400`) when storing/returning cached responses,
+ * which would otherwise make browsers cache live deliberation JSON for 4 hours.
+ */
+function normalizeCachedHitResponse(cached: Response): Response {
+  const savedCc = cached.headers.get(CACHED_CC_HEADER);
+  if (savedCc) {
+    const headers = new Headers(cached.headers);
+    headers.set("Cache-Control", savedCc);
+    headers.delete(CACHED_CC_HEADER);
+    return new Response(cached.body, {
+      status: cached.status,
+      statusText: cached.statusText,
+      headers,
+    });
+  }
+
+  const rawCc = cached.headers.get("Cache-Control");
+  if (rawCc) {
+    const sMaxMatch = rawCc.match(/\bs-maxage=(\d+)\b/i);
+    const maxMatch = rawCc.match(/\bmax-age=(\d+)\b/i);
+    if (sMaxMatch && maxMatch && Number(maxMatch[1]) > Number(sMaxMatch[1])) {
+      const headers = new Headers(cached.headers);
+      headers.set("Cache-Control", rawCc.replace(/\bmax-age=\d+\b/i, "max-age=0"));
+      return new Response(cached.body, {
+        status: cached.status,
+        statusText: cached.statusText,
+        headers,
+      });
+    }
+  }
+
+  return cached;
+}
+
 async function handleFetchWithCache(
   request: Request,
   env: Env,
@@ -95,7 +134,7 @@ async function handleFetchWithCache(
     try {
       const cached = await cache.match(cacheKey);
       if (cached) {
-        return cached;
+        return normalizeCachedHitResponse(cached);
       }
     } catch {
       // 忽略快取讀取異常
@@ -106,7 +145,8 @@ async function handleFetchWithCache(
 
   // 只快取 200 成功回應，且排除含 no-store、private、Set-Cookie 或 Vary:* 之回應
   if (isCacheableCandidate && cache && response.status === 200) {
-    const cc = (response.headers.get("Cache-Control") || "").toLowerCase();
+    const rawCc = response.headers.get("Cache-Control") || "";
+    const cc = rawCc.toLowerCase();
     const hasSetCookie = response.headers.has("Set-Cookie");
     const vary = (response.headers.get("Vary") || "").toLowerCase();
 
@@ -116,7 +156,17 @@ async function handleFetchWithCache(
       !hasSetCookie &&
       vary !== "*"
     ) {
-      ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+      const cloned = response.clone();
+      const cacheHeaders = new Headers(cloned.headers);
+      if (rawCc) {
+        cacheHeaders.set(CACHED_CC_HEADER, rawCc);
+      }
+      const cacheCopy = new Response(cloned.body, {
+        status: cloned.status,
+        statusText: cloned.statusText,
+        headers: cacheHeaders,
+      });
+      ctx.waitUntil(cache.put(cacheKey, cacheCopy).catch(() => {}));
     }
   }
 
@@ -191,6 +241,12 @@ const PAGE_REWRITES: [RegExp, string][] = [
   [/^\/en\/guide$/, "/guide-en"],
 ];
 
+function canonicalLowercasePagePath(pathname: string): string | null {
+  const lower = pathname.toLowerCase();
+  if (lower === pathname) return null;
+  return PAGE_REWRITES.some(([pattern]) => pattern.test(lower)) ? lower : null;
+}
+
 async function servePage(request: Request, env: Env, url: URL): Promise<Response> {
   if (!["GET", "HEAD"].includes(request.method)) {
     return new Response("method not allowed", { status: 405 });
@@ -206,7 +262,24 @@ async function servePage(request: Request, env: Env, url: URL): Promise<Response
       }
     }
   }
-  if (!assetPath) return new Response("not found", { status: 404 });
+  if (!assetPath) {
+    const canonicalLower = canonicalLowercasePagePath(url.pathname);
+    if (canonicalLower) {
+      const isAdminRedirect = canonicalLower.startsWith("/a/");
+      return new Response(null, {
+        status: 301,
+        headers: {
+          Location: `${canonicalLower}${url.search}`,
+          "Cache-Control": isAdminRedirect
+            ? "no-store, no-cache, must-revalidate"
+            : "public, max-age=300",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }
   const assetUrl = new URL(assetPath, url.origin);
   const response = await env.ASSETS.fetch(new Request(assetUrl, request));
   return rewritePageMeta(withSecurityHeaders(response), env, url);
@@ -313,7 +386,7 @@ async function handleConversationApi(
 
   if (subPath === "/" && request.method === "GET") {
     return json(await stub.publicInfo(), 200, {
-      "Cache-Control": "public, max-age=10, s-maxage=10",
+      "Cache-Control": "public, max-age=0, s-maxage=10",
     });
   }
 
@@ -355,7 +428,7 @@ async function handleConversationApi(
 
   if (subPath === "/statements-public" && request.method === "GET") {
     return json(await stub.publicStatements(), 200, {
-      "Cache-Control": "public, max-age=30, s-maxage=30",
+      "Cache-Control": "public, max-age=0, s-maxage=30",
     });
   }
 
@@ -365,44 +438,52 @@ async function handleConversationApi(
     const results = await stub.getResults(pid, now);
     if (!results) return jsonError("not found", 404);
 
-    // 有 pid（個人化坐標）一律 no-store；匿名統計則給予 15s 快取
+    // 有 pid（個人化坐標）一律 no-store；匿名統計瀏覽器不快取（max-age=0），由邊緣快取吸收 15s
     const cacheControl = pid
       ? "no-store, no-cache, must-revalidate"
-      : "public, max-age=15, s-maxage=15";
+      : "public, max-age=0, s-maxage=15";
     return json(results, 200, { "Cache-Control": cacheControl });
   }
 
   if (subPath === "/synthesis" && request.method === "GET") {
     const checkResult = await stub.checkOrStartSynthesis(conversationId, now);
 
-    // 若需要非同步生成且佇列已配置，await 確保傳輸成功，失敗則立即回復 pending 狀態
+    // 若需要非同步生成且佇列已配置，以 ctx.waitUntil 保護佇列傳輸，避免客戶端提前中斷請求而遺留無主 pending 任務
     if (checkResult.needsEnqueue) {
-      if (!env.SENSEMAKING_QUEUE) {
-        console.error("SENSEMAKING_QUEUE binding is not configured");
-        await stub.markSensemakingEnqueueFailed(
-          checkResult.needsEnqueue.jobId,
-          now,
-          "AI synthesis is temporarily unavailable.",
-        );
-        const fallback = await stub.checkOrStartSynthesis(conversationId, now);
-        return json(fallback.response, 200, {
-          "Cache-Control": "no-store, no-cache, must-revalidate",
-        });
-      }
-      try {
-        await env.SENSEMAKING_QUEUE.send(checkResult.needsEnqueue);
-      } catch (enqueueError) {
-        console.error("Queue enqueue error:", enqueueError);
-        await stub.markSensemakingEnqueueFailed(
-          checkResult.needsEnqueue.jobId,
-          now,
-          "AI synthesis is temporarily unavailable.",
-        );
-        const fallback = await stub.checkOrStartSynthesis(conversationId, now);
-        return json(fallback.response, 200, {
-          "Cache-Control": "no-store, no-cache, must-revalidate",
-        });
-      }
+      const payload = checkResult.needsEnqueue;
+      const runEnqueue = async (): Promise<Response | null> => {
+        if (!env.SENSEMAKING_QUEUE) {
+          console.error("SENSEMAKING_QUEUE binding is not configured");
+          await stub.markSensemakingEnqueueFailed(
+            payload.jobId,
+            now,
+            "AI synthesis is temporarily unavailable.",
+          );
+          const fallback = await stub.checkOrStartSynthesis(conversationId, now);
+          return json(fallback.response, 200, {
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+          });
+        }
+        try {
+          await env.SENSEMAKING_QUEUE.send(payload);
+          return null;
+        } catch (enqueueError) {
+          console.error("Queue enqueue error:", enqueueError);
+          await stub.markSensemakingEnqueueFailed(
+            payload.jobId,
+            now,
+            "AI synthesis is temporarily unavailable.",
+          );
+          const fallback = await stub.checkOrStartSynthesis(conversationId, now);
+          return json(fallback.response, 200, {
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+          });
+        }
+      };
+      const enqueuePromise = runEnqueue();
+      ctx?.waitUntil(enqueuePromise.catch(() => {}));
+      const fallbackResponse = await enqueuePromise;
+      if (fallbackResponse) return fallbackResponse;
     }
 
     const response = checkResult.response;
@@ -411,12 +492,12 @@ async function handleConversationApi(
     if (response.status === "ready") {
       const isRefreshing = "refreshPending" in response && response.refreshPending === true;
       cacheControl = isRefreshing
-        ? "public, max-age=3, s-maxage=3"
-        : "public, max-age=300, s-maxage=300";
+        ? "public, max-age=0, s-maxage=3"
+        : "public, max-age=0, s-maxage=300";
     } else if (response.status === "pending") {
-      cacheControl = "public, max-age=3, s-maxage=3";
+      cacheControl = "public, max-age=0, s-maxage=3";
     } else if (response.status === "insufficient") {
-      cacheControl = "public, max-age=60, s-maxage=60";
+      cacheControl = "public, max-age=0, s-maxage=60";
     }
 
     return json(response, 200, { "Cache-Control": cacheControl });

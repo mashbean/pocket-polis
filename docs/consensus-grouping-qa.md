@@ -29,10 +29,10 @@ Before the fix, all four continuous-cloud / scattered-pass cases failed
 because the result had three or five groups instead of one.
 After the fix, all 169 tests passed, as did type checking and Worker bundling.
 
-Math cache schema 3 forces existing conversations to recompute even when
-no new votes arrive. The existing cache regression now covers both missing
-versions and structurally valid schema-2 results. Reverting the production
-version makes the schema-2 case return old statistics and fail.
+After integrating the interactive opinion map, math cache schema 5 forces
+existing conversations to recompute even when no new votes arrive. The
+regression test covers unversioned caches and versions 2, 3 and 4, including
+a v4 snapshot with the map and tension fields already present.
 
 ## Local Worker and report
 
