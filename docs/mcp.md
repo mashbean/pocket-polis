@@ -18,7 +18,7 @@ The endpoint is not a web page. Connect with an MCP client or the MCP Inspector.
 | `list_conversations` | List indexed discussions with live counts; filter status/search and paginate | `public` scope lists openData; `all` needs global token |
 | `list_active_conversations` | List discussions whose current status is `open` | Same as above |
 | `get_conversation` | Metadata, approved statements, live groups, representative statements and consensus | Public by exact ID |
-| `get_conversation_results` | Opinion map/results, optionally including one participant's location | Public by exact ID |
+| `get_conversation_results` | Opinion map/results; a participant's personal location is included only for the global admin | Public by exact ID |
 | `create_conversation` | Create a discussion and return participate/report/admin links | Public, site rate limit applies |
 | `get_next_statement` | Get the next low-vote-priority statement for a participant UUID | Public participation |
 | `cast_vote` | Agree (`1`), disagree (`-1`) or pass (`0`) | Public participation |
@@ -44,6 +44,8 @@ Mutating tools carry MCP read-only/destructive/idempotent annotations.
 
 Dynamic resource enumeration deliberately contains only openData discussions. An exact
 discussion resource mirrors information already available through its public report URL.
+In `resources/list`, entries are named by conversation id rather than the untrusted
+conversation title, which appears only inside the `resources/read` payload.
 
 ## Authorization and privacy boundary
 
@@ -56,6 +58,9 @@ It does **not** make private exports public:
 - A discussion's one-time admin token can authorize management and non-public exports for
   that discussion only.
 - MCP resources never expose private exports or admin data.
+- `POST /mcp` is limited to 120 JSON-RPC messages per minute per client IP (normalized to the IPv6 `/64` prefix; `429` with `Retry-After`); a valid global admin bearer token is exempt, an invalid one is not.
+- `get_conversation_results` returns a participant's personal point only for the global admin; other callers receive the anonymous aggregate.
+- Public `openData` exports include approved statements only (`votes.csv` excludes votes on rejected statements unless an admin token or global token is presented).
 
 Configure global MCP access without committing the secret:
 

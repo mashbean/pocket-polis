@@ -86,7 +86,7 @@ The mathematical Polis pipeline (PCA, k-means clustering, consensus detection, a
 
 ## Honest limitations
 
-- **Weak sybil resistance**: participant identity is a random UUID in localStorage. Fine for communities, classrooms, and workshops with basic trust; not for adversarial public consultations — use official pol.is there.
+- **Weak sybil resistance**: participant identity is a random UUID in localStorage (paired with IPv6 `/64`-normalized per-IP edge/MCP rate limits and `privacySafeMathResult` suppression/coverage floors). Fine for communities, classrooms, and workshops with basic trust; not for adversarial public consultations — use official pol.is there.
 - **Scale**: math recomputes synchronously inside a single Durable Object; designed for hundreds to low thousands of participants and hundreds of statements.
 
 Created and maintained by [mashbean](https://github.com/mashbean).

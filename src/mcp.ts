@@ -101,7 +101,9 @@ export function createPocketPolisMcpServer(env: Env, access: PocketPolisMcpAcces
     async ({ conversationId, pid }) => {
       const stub = await getConversation(env, conversationId);
       if (!stub) return toolError("conversation not found");
-      return toolResult(await stub.getResults(pid ?? null, Date.now()));
+      // X03-F2: only the global admin may receive the personal `you` point;
+      // other callers get the anonymous aggregate.
+      return toolResult(await stub.getResults(access.globalAdmin ? (pid ?? null) : null, Date.now()));
     },
   );
 
@@ -403,7 +405,9 @@ export function createPocketPolisMcpServer(env: Env, access: PocketPolisMcpAcces
         return {
           resources: page.conversations.map((item) => ({
             uri: `pocket-polis://conversations/${item.id}`,
-            name: item.title,
+            // L07-F5: titles are untrusted text; name entries by id here and
+            // keep the title only inside the framed resources/read payload.
+            name: item.id,
             description: `${item.status}; ${item.counts.participants} participants; ${item.counts.votes} votes`,
             mimeType: "application/json",
           })),

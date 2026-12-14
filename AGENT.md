@@ -52,9 +52,9 @@ curl -X POST $BASE/api/conversations -H 'Content-Type: application/json' -d '{
 | `GET /api/conversations/:id/next?pid=<uuid>` | next statement for a participant to vote on |
 | `POST /api/conversations/:id/votes` `{pid,sid,value:1\|-1\|0}` | cast a vote (1 = agree) |
 | `POST /api/conversations/:id/statements` `{pid,text}` | submit a statement (≤280 chars) |
-| `GET /api/conversations/:id/results` | clustering, representative statements, consensus (JSON) |
+| `GET /api/conversations/:id/results` | clustering, representative statements, consensus (JSON); `pid` queries bypass edge cache and are rate-limited (60/min per IPv6 `/64` IP) |
 | `GET /api/conversations/:id/synthesis` | async AI deliberation synthesis, themes, common ground, tensions (JSON) |
-| `GET /api/conversations/:id/export/{comments,votes,statements}.csv` | anonymized export (`?token=`, or public when openData). `comments.csv` has the same header as a pol.is report export, so tools like [Sensemaker](https://make.vtaiwan.tw/) read it as-is |
+| `GET /api/conversations/:id/export/{comments,votes,statements}.csv` | anonymized export (`?token=`, or public when `openData` — approved rows only for public callers; limited to 12/min per IPv6 `/64` IP). `comments.csv` has the same header as a pol.is report export, so tools like [Sensemaker](https://make.vtaiwan.tw/) read it as-is |
 | `GET/POST /api/conversations/:id/admin*` | moderation & settings (`Authorization: Bearer <adminToken>`) |
 
 - `pid` is a participant-generated UUID (the web UI stores it in localStorage). When driving multiple simulated participants, use one fixed UUID per participant.
@@ -68,9 +68,9 @@ the MCP 2026-07-28 protocol and stateless 2025 clients. Prefer MCP when the host
 remote MCP; the REST API remains the fallback and browser-facing interface.
 
 - Public enumeration includes only `openData=true` conversations.
-- Exact public conversation details remain readable by ID, matching the web report.
+- Exact public conversation details remain readable by ID, matching the web report (`get_conversation_results` returns personal participant coordinates only for the global admin).
 - Per-conversation admin tools accept that conversation's admin token.
-- Private enumeration, global admin, and registry backfill require a bearer token matching
+- `POST /mcp` is rate-limited to 120 JSON-RPC messages per minute per IP (IPv6 `/64`); private enumeration, global admin, and registry backfill require a bearer token matching
   the Worker secret `MCP_ADMIN_TOKEN`. Never print or commit it.
 - Full tool/resource/prompt and registry migration instructions: [docs/mcp.md](docs/mcp.md).
 

@@ -84,7 +84,7 @@ npx --yes github:mashbean/pocket-polis install-skill
 
 ## 使用上的限制
 
-- **防灌票是弱的**：參與者身分是瀏覽器 localStorage 裡的隨機 UUID。適合信任圈內的社群、課堂、工作坊；高對抗性的公共諮詢請用官方 pol.is。
+- **防灌票是弱的**：參與者身分是瀏覽器 localStorage 裡的隨機 UUID（輔以依 IPv6 `/64` 正規化之邊緣／MCP 速率限制與 `privacySafeMathResult` 小群及覆蓋率下限）。適合信任圈內的社群、課堂、工作坊；高對抗性的公共諮詢請用官方 pol.is。
 - **規模**：數學在單一 Durable Object 內同步重算，設計目標是數百～低千位參與者、數百句意見。
 
 Created and maintained by [mashbean](https://github.com/mashbean).

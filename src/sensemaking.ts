@@ -20,6 +20,8 @@ import {
 } from "./ai-budget";
 
 export const SENSEMAKING_MODEL = "@cf/google/gemma-4-26b-a4b-it" as const;
+/** Byte cap for a full statement in prompts: 280 characters at up to 4 UTF-8 bytes each. */
+const STATEMENT_PROMPT_MAX_BYTES = 280 * 4;
 export const DETERMINISTIC_MODEL = "deterministic" as const;
 export interface StatementItem {
   sid: number;
@@ -668,7 +670,10 @@ Description: ${sanitizeUntrusted(description)}
 </statements>`;
   const bodyBudget =
     DISCOVERY_PROMPT_MAX_BYTES - utf8ByteLength(systemPrompt) - utf8ByteLength(prefix) - utf8ByteLength(suffix);
-  const promptStatements = formatStatementsUtf8(statements, Math.max(0, bodyBudget));
+  const promptStatements = formatStatementsUtf8(
+    statements.map((s) => ({ sid: s.sid, text: sanitizeUntrusted(s.text, STATEMENT_PROMPT_MAX_BYTES) })),
+    Math.max(0, bodyBudget),
+  );
   const userPrompt = `${prefix}${promptStatements}${suffix}`;
 
   const raw = await runAiModel(ai, systemPrompt, userPrompt, DISCOVER_MAX_OUTPUT_TOKENS, ledger, reserveGlobal);
@@ -945,7 +950,9 @@ async function runCategorizeBatch(
 ): Promise<Map<number, { primary: string; secondary: string | null }>> {
   const result = new Map<number, { primary: string; secondary: string | null }>();
   const validBatchSids = new Set(batch.map((s) => s.sid));
-  const topicsSummary = topics.map((t) => `${t.id}: ${t.title} (${t.description})`).join("\n");
+  const topicsSummary = topics
+    .map((t) => `${t.id}: ${sanitizeUntrusted(t.title)} (${sanitizeUntrusted(t.description)})`)
+    .join("\n");
 
   const systemPrompt = `You are a precise classifier for public survey statements.
 Assign each statement to exactly 1 primary topic id from the available topics, and optionally 1 secondary topic id (or null).
@@ -967,7 +974,10 @@ ${topicsSummary}
 Statements to Categorize:
 `;
   const bodyBudget = CATEGORIZE_BATCH_PROMPT_MAX_BYTES - utf8ByteLength(systemPrompt) - utf8ByteLength(prefix);
-  const statementsList = formatStatementsUtf8(batch, Math.max(0, bodyBudget));
+  const statementsList = formatStatementsUtf8(
+    batch.map((s) => ({ sid: s.sid, text: sanitizeUntrusted(s.text, STATEMENT_PROMPT_MAX_BYTES) })),
+    Math.max(0, bodyBudget),
+  );
   const userPrompt = `${prefix}${statementsList}`;
 
   try {
@@ -1084,7 +1094,7 @@ async function synthesizeDeliberation(
   const themesPrompt = themes
     .map(
       (t) =>
-        `- Theme ${t.id} (${t.title}): ${t.primaryStatementIds.length} statements [#${t.primaryStatementIds.slice(0, 8).join(", #")}]`,
+        `- Theme ${t.id} (${sanitizeUntrusted(t.title)}): ${t.primaryStatementIds.length} statements [#${t.primaryStatementIds.slice(0, 8).join(", #")}]`,
     )
     .join("\n");
 
@@ -2298,7 +2308,7 @@ export function sanitizeText(input: unknown, maxLen = 1000): string {
   if (typeof input !== "string") return "";
   const cleaned = toWellFormedUtf16(input)
     .replace(/<[^>]*>/g, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u180E\u200E\u200F\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu, "")
     .trim();
   if (cleaned.length <= maxLen) return cleaned;
   // Avoid cutting a Latin/numeric word mid-token when whitespace exists shortly before maxLen.
@@ -2359,14 +2369,14 @@ export function normalizeTensionSlotPerspective(
   return text;
 }
 
-function sanitizeUntrusted(input: string): string {
+function sanitizeUntrusted(input: string, maxBytes = 300): string {
   if (!input) return "";
   return truncateUtf8(
     toWellFormedUtf16(input)
       .replace(/<[^>]*>/g, "")
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u180E\u200E\u200F\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu, "")
       .replace(/[`${}\\]/g, " "),
-    300,
+    maxBytes,
   );
 }
 

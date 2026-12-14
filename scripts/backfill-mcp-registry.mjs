@@ -75,6 +75,7 @@ async function listObjectIds(accountId, namespaceId, token) {
 
 async function cloudflareApi(path, token) {
   const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+    redirect: "error",
     headers: { Authorization: `Bearer ${token}` },
   });
   const body = await response.json().catch(() => null);
@@ -87,6 +88,7 @@ async function cloudflareApi(path, token) {
 async function callBackfillTool(baseUrl, token, objectIds, requestId) {
   const response = await fetch(`${baseUrl.replace(/\/$/, "")}/mcp`, {
     method: "POST",
+    redirect: "error",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",

@@ -4,6 +4,12 @@ import type { ConsensusStatement, RepresentativeStatement } from "./types";
 // 統計檢定門檻：90% 信賴（z > 1.2816），與官方 polis 相同。
 export const Z_90 = 1.2816;
 
+// Coverage floor: a statement seen by too few clustered participants must not be listed as consensus (G01-F1).
+export const CONSENSUS_COVERAGE_SHARE = 0.1;
+export function consensusCoverageFloor(nClustered: number): number {
+  return Math.max(3, Math.ceil(CONSENSUS_COVERAGE_SHARE * nClustered));
+}
+
 /**
  * 單比例檢定的 z 近似（官方 polismath stats 的 prop-test）：
  * 檢定「投此方向的機率是否顯著大於 0.5」，含 +1/+2 pseudocount。
@@ -150,6 +156,7 @@ export function consensusStatements(
 ): { agree: ConsensusStatement[]; disagree: ConsensusStatement[] } {
   const { agree, disagree } = tallyByGroup(matrix, assignments, k);
   const nS = matrix.sids.length;
+  const coverageFloor = consensusCoverageFloor(assignments.length);
   const groupSizes = new Uint32Array(k);
   for (let i = 0; i < assignments.length; i++) {
     const g = assignments[i]!;
@@ -180,7 +187,7 @@ export function consensusStatements(
           }
         }
       }
-      if (seenAll === 0) continue;
+      if (seenAll === 0 || seenAll < coverageFloor) continue;
       const probZ = propTest(succAll, seenAll);
       if (probZ <= Z_90) continue;
       list.push({

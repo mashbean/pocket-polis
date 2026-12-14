@@ -820,7 +820,8 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
       sqlStorage.votes.push(
         { pid, sid: 1, value: half ? 1 : -1 },
         { pid, sid: 2, value: half ? -1 : 1 },
-        { pid, sid: 3, value: i % 2 === 0 ? 1 : -1 },
+        // Keep two reportable groups of three so the public consensus survives redaction.
+        { pid, sid: 3, value: half ? 1 : -1 },
         { pid, sid: 4, value: 1 },
       );
     }
@@ -870,7 +871,7 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
     expect(first?.result.diverseTensions).not.toBeUndefined();
     expect(first?.result.diverseTensions).not.toBeNull();
     expect(first?.result.consensus.agree.length).toBeGreaterThan(0);
-    expect(first?.result.consensus.agree[0]!.minGroupProb).not.toBeUndefined();
+    expect(first?.result.consensus.agree[0]!.minGroupProb).toBeCloseTo(0.8);
     const storedRaw = sqlStorage.exec("SELECT value FROM meta WHERE key = ?", "mathCache").one()?.value;
     const firstComputedAt = JSON.parse(storedRaw!).publicResult.computedAt;
 

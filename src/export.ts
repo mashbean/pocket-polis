@@ -76,13 +76,34 @@ export function formatTttcCsv(rows: TttcRow[]): string {
   return [TTTC_HEADER, ...lines].join("\n") + "\n";
 }
 
+const FORMULA_TRIGGER_RE =
+  /^(?:[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20\u2212\uFE62\uFE63\uFE66\uFE6B]|[\u0020\u00a0\u3000\s]+[=+\-@\uFF1D\uFF0B\uFF0D\uFF20\u2212\uFE62\uFE63\uFE66\uFE6B])/;
+const LEADING_INVISIBLE_RE = /^[\s\p{Cf}\u061C\u180E\uFE00-\uFE0F\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]+/u;
+const CSV_STRIP_CONTROL_BIDI_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Strip C0/C1/bidi controls and neutralize spreadsheet formula triggers (=, +, -, @, tab, CR,
+ * plus full-width / NFKC-equivalent Unicode starters such as U+FF1D, U+FF0B, U+FF0D, U+FF20)
+ * before CSV quoting/escaping so Excel/Google Sheets/Calc never evaluate user text as formulas.
+ */
+export function csvNeutralizeText(text: string): string {
+  const cleaned = text.replace(CSV_STRIP_CONTROL_BIDI_RE, "");
+  const probe = cleaned.replace(LEADING_INVISIBLE_RE, "");
+  const nfkcProbe = probe.normalize("NFKC");
+  return FORMULA_TRIGGER_RE.test(cleaned) || FORMULA_TRIGGER_RE.test(probe) || FORMULA_TRIGGER_RE.test(nfkcProbe)
+    ? `'${cleaned}`
+    : cleaned;
+}
+
 /** 一律加引號（pol.is comment-body 的寫法） */
 export function csvQuote(text: string): string {
-  return `"${text.replaceAll('"', '""')}"`;
+  const safe = csvNeutralizeText(text);
+  return `"${safe.replaceAll('"', '""')}"`;
 }
 
 /** 有需要才加引號（既有 statements.csv 的寫法） */
 export function csvEscape(text: string): string {
-  if (/[",\n\r]/.test(text)) return csvQuote(text);
-  return text;
+  const safe = csvNeutralizeText(text);
+  if (/[",\n\r]/.test(safe)) return `"${safe.replaceAll('"', '""')}"`;
+  return safe;
 }
