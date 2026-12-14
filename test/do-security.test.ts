@@ -117,7 +117,7 @@ describe("DO Core Security Hardening", () => {
     );
     expect(sub.ok).toBe(true);
 
-    const added = await conv.addSeedStatement(token, "Host\u180E\u{E0100} seed", false, now + 2000);
+    const added = await conv.addSeedStatement(token, "Host\u180E\u{E0100} seed", now + 2000);
     expect(added.ok).toBe(true);
 
     const list = await conv.publicStatements();
@@ -133,15 +133,13 @@ describe("DO Core Security Hardening", () => {
         title: "New\u202E\u200B Title\u061C",
         description: "First\u061Ctag\u{E0061}\nSecond\u180E line\u202E",
       },
-      false,
-      now + 3000,
     );
     expect(updated.ok).toBe(true);
     if (!updated.ok) return;
     expect(updated.settings.title).toBe("New Title");
     expect(updated.settings.description).toBe("Firsttag\nSecond line");
 
-    const emptied = await conv.updateSettings(token, { title: "\u202E\u200B\u061C" }, false, now + 4000);
+    const emptied = await conv.updateSettings(token, { title: "\u202E\u200B\u061C" });
     expect(emptied.ok).toBe(false);
     expect((await conv.publicInfo())?.title).toBe("New Title");
   });

@@ -99,6 +99,7 @@
   <div class="card">
     <p>想像把每個人的全部投票排成一列。投票模式越像的兩個人，就被放得越近；整體攤開成一張二維地圖後，系統自動把「靠在一起的人」圈成群（會自動嘗試 2 到 5 群，選分得最乾淨的那種）。</p>
     <p>每一群的「代表性意見」是：這群人的投法和其他群<strong>差異最大</strong>、而且差異大到不是巧合（有統計檢定把關）的句子。「跨群共識」則是<strong>每一群都傾向同意</strong>的句子；只要有一群不買單，就上不了共識清單。</p>
+    <p>而在分歧一側，除了依群間落差排序外，本系統亦內建<strong>多元張力光譜</strong>：先把同一陳述的「同意」與「不同意」視為獨立立場，再於滿足比例代表配額的同時以 ε-鄰居排重，確保端出的 4–5 則代表立場彼此不重複、盡可能涵蓋不同立場群體，與「跨群共識／橋接排序」互補（方法源自 DiverseBJR，Hafid, Berriche &amp; Cointet 2026, arXiv:2602.15439）。</p>
     <p class="muted">這套方法重新實作自 Polis 的公開文獻，並用官方公開的真實對話資料驗證過（分群結果與官方高度一致）。想看數學細節：<a href="https://github.com/mashbean/pocket-polis/blob/main/docs/algorithm.md">演算法說明</a>、<a href="https://github.com/mashbean/pocket-polis/blob/main/docs/validation-opendata.md">驗證報告</a>。</p>
   </div>
 

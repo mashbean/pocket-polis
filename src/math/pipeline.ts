@@ -1,4 +1,5 @@
 import { bridgingRank } from "./bridging";
+import { diverseBjrTensions } from "./diverse-bjr";
 import { buildMatrix, inclusionThreshold } from "./matrix";
 import { chooseGroups } from "./kmeans";
 import { powerPCA, projectParticipants } from "./pca";
@@ -6,9 +7,11 @@ import { consensusStatements, propTest, representativeStatements } from "./repne
 import { hashSeed, mulberry32 } from "./rng";
 import type {
   ConsensusStatement,
+  DiverseTensionsResult,
   GroupResult,
   MathResult,
   OpinionPoint,
+  PcaModel,
   PipelineOutput,
   StatementStat,
   VoteRow,
@@ -51,6 +54,7 @@ export function computeMath(input: PipelineInput): PipelineOutput {
     consensus: { agree: [], disagree: [] },
     statementStats,
     bridging: null,
+    diverseTensions: null,
   };
 
   if (matrix.pids.length === 0 || statementIds.length === 0) {
@@ -82,22 +86,49 @@ export function computeMath(input: PipelineInput): PipelineOutput {
 
   const reps = representativeStatements(matrix, assignments, grouping.k);
   const groups: GroupResult[] = [];
+  const groupCenters: [number, number][] = [];
   for (let g = 0; g < grouping.k; g++) {
     const members = points.filter((p) => p.group === g);
-    const cx = members.reduce((s, p) => s + p.x, 0) / Math.max(members.length, 1);
-    const cy = members.reduce((s, p) => s + p.y, 0) / Math.max(members.length, 1);
+    const cx = round(members.reduce((s, p) => s + p.x, 0) / Math.max(members.length, 1));
+    const cy = round(members.reduce((s, p) => s + p.y, 0) / Math.max(members.length, 1));
+    const center: [number, number] = [cx, cy];
+    groupCenters.push(center);
     groups.push({
       id: g,
       label: GROUP_LABELS[g] ?? `${g + 1}`,
       size: members.length,
-      center: [round(cx), round(cy)],
+      center,
       representative: reps[g] ?? [],
       statementStats: groupStats[g] ?? [],
     });
   }
 
-  const consensus = consensusStatements(matrix, assignments, grouping.k);
+  const pcaModel: PcaModel = {
+    sids: statementIds.slice(),
+    colMeans: Array.from(matrix.colMeans, round),
+    comp1: Array.from(comps[0], round),
+    comp2: Array.from(comps[1], round),
+    groupCenters,
+  };
+
+  const consensus = consensusStatements(matrix, assignments, grouping.k, 5, MIN_GROUP_STATS_SIZE);
   const bridging = bridgingRank(matrix, mulberry32(hashSeed(`${input.conversationId}:bridging:${votes.length}`)));
+  // Pre-filter G01-F3 residual-safe statements (residual === 0 or >= k) before DiverseBJR
+  // so post-filtering in privacySafeMathResult does not drop early stances and shrink coveredCount.
+  const clusteredSeenBySid = new Map<number, number>();
+  for (const g of groups) {
+    for (const cell of g.statementStats ?? []) {
+      clusteredSeenBySid.set(cell.sid, (clusteredSeenBySid.get(cell.sid) ?? 0) + cell.seen);
+    }
+  }
+  const diverseAllowedSids = new Set<number>();
+  for (const st of statementStats) {
+    const residual = st.seen - (clusteredSeenBySid.get(st.sid) ?? 0);
+    if (residual === 0 || residual >= MIN_GROUP_STATS_SIZE) {
+      diverseAllowedSids.add(st.sid);
+    }
+  }
+  const diverseTensions = diverseBjrTensions(matrix, { allowedSids: diverseAllowedSids });
 
   const pidPoints: Record<string, OpinionPoint> = {};
   matrix.pids.forEach((pid, i) => {
@@ -113,6 +144,8 @@ export function computeMath(input: PipelineInput): PipelineOutput {
       groups,
       consensus,
       bridging,
+      diverseTensions,
+      pcaModel,
     },
     pidPoints,
   };
@@ -179,6 +212,41 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
     publishableSids.add(sid);
   }
 
+  const rawDiverse = result.diverseTensions ?? null;
+  const safeDiverse = ((): DiverseTensionsResult | null => {
+    if (
+      !rawDiverse ||
+      result.nParticipantsClustered < k ||
+      rawDiverse.stances.length === 0 ||
+      !rawDiverse.stances.every((s) => s.seen >= k && s.supportCount >= k)
+    ) {
+      return null;
+    }
+    const kept = rawDiverse.stances.filter((s) => isResidualSafe(s.sid));
+    if (kept.length === rawDiverse.stances.length) return rawDiverse;
+    if (kept.length === 0) return null;
+    const sumNewly = kept.reduce((sum, s) => sum + s.newlyCovered, 0);
+    const maxSupport = kept.reduce((m, s) => Math.max(m, s.supportCount), 0);
+    const coveredCount = Math.min(rawDiverse.nParticipants, Math.max(sumNewly, maxSupport));
+    return {
+      ...rawDiverse,
+      stances: kept,
+      coveredCount,
+      coverageRatio: rawDiverse.nParticipants > 0 ? round(coveredCount / rawDiverse.nParticipants) : 0,
+      minPairwiseDistance: kept.length >= 2 ? rawDiverse.minPairwiseDistance : null,
+    };
+  })();
+
+  const sanitizeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] => {
+    if (result.nParticipantsClustered < k || reportable.length < 2) {
+      return list.map((c) => ({ ...c, minGroupProb: null }));
+    }
+    if (k !== MIN_GROUP_STATS_SIZE) {
+      return list.map((c) => (publishableSids.has(c.sid) ? c : { ...c, minGroupProb: null }));
+    }
+    return list;
+  };
+
   const hasSuppressedGroup = result.groups.some((g) => g.size < k);
 
   const recomputeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] => {
@@ -230,10 +298,12 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
 
   return {
     ...result,
+    pcaModel: result.nParticipantsClustered >= k ? result.pcaModel : undefined,
+    diverseTensions: safeDiverse,
     bridging: safeBridging,
     consensus: {
-      agree: totalsBasedConsensus(recomputeConsensus(result.consensus.agree)),
-      disagree: totalsBasedConsensus(recomputeConsensus(result.consensus.disagree)),
+      agree: totalsBasedConsensus(recomputeConsensus(sanitizeConsensus(result.consensus.agree))),
+      disagree: totalsBasedConsensus(recomputeConsensus(sanitizeConsensus(result.consensus.disagree))),
     },
     groups: result.groups.map((g) => {
       if (g.size < k) {

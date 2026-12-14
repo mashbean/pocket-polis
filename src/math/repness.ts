@@ -152,10 +152,16 @@ export function consensusStatements(
   assignments: number[],
   k: number,
   topN = 5,
+  minGroupSize = 3,
 ): { agree: ConsensusStatement[]; disagree: ConsensusStatement[] } {
   const { agree, disagree } = tallyByGroup(matrix, assignments, k);
   const nS = matrix.sids.length;
   const coverageFloor = consensusCoverageFloor(assignments.length);
+  const groupSizes = new Uint32Array(k);
+  for (let i = 0; i < assignments.length; i++) {
+    const g = assignments[i]!;
+    if (g >= 0 && g < k) groupSizes[g]! += 1;
+  }
 
   const compute = (table: DirCounts[][], direction: "agree" | "disagree") => {
     const list: ConsensusStatement[] = [];
@@ -163,11 +169,23 @@ export function consensusStatements(
       let metric = 1;
       let succAll = 0;
       let seenAll = 0;
+      let reportableCount = 0;
+      let allReportableSeen = true;
+      let minGroupProb = Infinity;
       for (let g = 0; g < k; g++) {
         const c = table[g]![j]!;
-        metric *= pseudoProb(c);
+        const p = pseudoProb(c);
+        metric *= p;
         succAll += c.succ;
         seenAll += c.seen;
+        if (groupSizes[g]! >= minGroupSize) {
+          reportableCount += 1;
+          if (c.seen < minGroupSize) {
+            allReportableSeen = false;
+          } else if (p < minGroupProb) {
+            minGroupProb = p;
+          }
+        }
       }
       if (seenAll === 0 || seenAll < coverageFloor) continue;
       const probZ = propTest(succAll, seenAll);
@@ -178,6 +196,10 @@ export function consensusStatements(
         prob: (succAll + 1) / (seenAll + 2),
         probTest: probZ,
         metric,
+        minGroupProb:
+          reportableCount >= 2 && allReportableSeen && Number.isFinite(minGroupProb)
+            ? minGroupProb
+            : null,
       });
     }
     return list.sort((a, b) => b.metric - a.metric).slice(0, topN);
