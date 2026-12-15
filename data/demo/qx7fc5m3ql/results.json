@@ -1,11 +1,11 @@
 {
-  "nParticipantsTotal": 116,
+  "nParticipantsTotal": 117,
   "nParticipantsClustered": 115,
-  "nVotes": 2746,
+  "nVotes": 2748,
   "nStatements": 24,
   "inclusionThreshold": 7,
   "k": 2,
-  "silhouette": 0.5679,
+  "silhouette": 0.562,
   "points": [
     {
       "x": -1.6588,
@@ -672,13 +672,6 @@
           "seen": 60
         },
         {
-          "sid": 4,
-          "agrees": 45,
-          "disagrees": 6,
-          "passes": 9,
-          "seen": 60
-        },
-        {
           "sid": 5,
           "agrees": 26,
           "disagrees": 23,
@@ -767,13 +760,6 @@
           "agrees": 24,
           "disagrees": 25,
           "passes": 11,
-          "seen": 60
-        },
-        {
-          "sid": 19,
-          "agrees": 44,
-          "disagrees": 6,
-          "passes": 10,
           "seen": 60
         },
         {
@@ -890,13 +876,6 @@
           "seen": 54
         },
         {
-          "sid": 4,
-          "agrees": 33,
-          "disagrees": 13,
-          "passes": 9,
-          "seen": 55
-        },
-        {
           "sid": 5,
           "agrees": 40,
           "disagrees": 8,
@@ -985,13 +964,6 @@
           "agrees": 44,
           "disagrees": 5,
           "passes": 5,
-          "seen": 54
-        },
-        {
-          "sid": 19,
-          "agrees": 24,
-          "disagrees": 10,
-          "passes": 20,
           "seen": 54
         },
         {
@@ -1096,10 +1068,10 @@
     },
     {
       "sid": 4,
-      "agrees": 78,
+      "agrees": 79,
       "disagrees": 19,
       "passes": 18,
-      "seen": 115
+      "seen": 116
     },
     {
       "sid": 5,
@@ -1201,10 +1173,10 @@
     },
     {
       "sid": 19,
-      "agrees": 68,
+      "agrees": 69,
       "disagrees": 16,
       "passes": 30,
-      "seen": 114
+      "seen": 115
     },
     {
       "sid": 20,
@@ -1250,192 +1222,192 @@
     "statements": [
       {
         "sid": 11,
-        "score": 0.794,
-        "polarity": 0.252,
+        "score": 0.791,
+        "polarity": 0.022,
         "seen": 114,
         "agrees": 96,
         "disagrees": 6
       },
       {
         "sid": 9,
-        "score": 0.726,
-        "polarity": 0.13,
+        "score": 0.723,
+        "polarity": 0.324,
         "seen": 114,
         "agrees": 92,
         "disagrees": 9
       },
       {
         "sid": 21,
-        "score": 0.681,
-        "polarity": 0.169,
+        "score": 0.679,
+        "polarity": 0.359,
         "seen": 114,
         "agrees": 88,
         "disagrees": 10
       },
       {
         "sid": 22,
-        "score": 0.595,
-        "polarity": 0.068,
+        "score": 0.593,
+        "polarity": 0.268,
         "seen": 114,
         "agrees": 82,
         "disagrees": 14
       },
       {
         "sid": 4,
-        "score": 0.511,
-        "polarity": 0.162,
+        "score": 0.508,
+        "polarity": 0.353,
         "seen": 115,
         "agrees": 78,
         "disagrees": 19
       },
       {
         "sid": 10,
-        "score": 0.504,
-        "polarity": 0.276,
+        "score": 0.501,
+        "polarity": 0.456,
         "seen": 114,
         "agrees": 75,
         "disagrees": 17
       },
       {
         "sid": 23,
-        "score": 0.478,
-        "polarity": 0.002,
+        "score": 0.475,
+        "polarity": 0.204,
         "seen": 115,
         "agrees": 75,
         "disagrees": 20
       },
       {
         "sid": 14,
-        "score": 0.475,
-        "polarity": 0.289,
+        "score": 0.472,
+        "polarity": 0.468,
         "seen": 115,
         "agrees": 76,
         "disagrees": 21
       },
       {
         "sid": 1,
-        "score": 0.471,
-        "polarity": 0.336,
+        "score": 0.468,
+        "polarity": 0.098,
         "seen": 114,
         "agrees": 74,
         "disagrees": 21
       },
       {
         "sid": 19,
-        "score": 0.454,
-        "polarity": 0.149,
+        "score": 0.451,
+        "polarity": 0.341,
         "seen": 114,
         "agrees": 68,
         "disagrees": 16
       },
       {
         "sid": 16,
-        "score": 0.435,
-        "polarity": 0.194,
+        "score": 0.433,
+        "polarity": 0.381,
         "seen": 114,
         "agrees": 74,
         "disagrees": 24
       },
       {
         "sid": 20,
-        "score": 0.425,
-        "polarity": 0.246,
+        "score": 0.423,
+        "polarity": 0.016,
         "seen": 114,
         "agrees": 66,
         "disagrees": 18
       },
       {
         "sid": 17,
-        "score": 0.415,
-        "polarity": 0.155,
+        "score": 0.413,
+        "polarity": 0.346,
         "seen": 115,
         "agrees": 75,
         "disagrees": 27
       },
       {
         "sid": 18,
-        "score": 0.343,
-        "polarity": 0.543,
+        "score": 0.34,
+        "polarity": 0.285,
         "seen": 114,
         "agrees": 68,
         "disagrees": 30
       },
       {
         "sid": 8,
-        "score": 0.341,
-        "polarity": 0.554,
+        "score": 0.339,
+        "polarity": 0.708,
         "seen": 114,
         "agrees": 68,
         "disagrees": 28
       },
       {
         "sid": 7,
-        "score": 0.335,
-        "polarity": 0.656,
+        "score": 0.333,
+        "polarity": 0.388,
         "seen": 115,
         "agrees": 64,
         "disagrees": 26
       },
       {
         "sid": 5,
-        "score": 0.308,
-        "polarity": 0.489,
+        "score": 0.305,
+        "polarity": 0.236,
         "seen": 115,
         "agrees": 66,
         "disagrees": 31
       },
       {
         "sid": 3,
-        "score": 0.119,
-        "polarity": 0.811,
+        "score": 0.117,
+        "polarity": 0.528,
         "seen": 114,
         "agrees": 54,
         "disagrees": 42
       },
       {
         "sid": 24,
-        "score": 0.034,
-        "polarity": 0.969,
+        "score": 0.032,
+        "polarity": 0.67,
         "seen": 114,
         "agrees": 52,
         "disagrees": 50
       },
       {
         "sid": 12,
-        "score": -0.006,
-        "polarity": 0.877,
+        "score": -0.009,
+        "polarity": 1,
         "seen": 114,
         "agrees": 53,
         "disagrees": 52
       },
       {
         "sid": 2,
-        "score": -0.009,
-        "polarity": 1,
+        "score": -0.012,
+        "polarity": 0.699,
         "seen": 115,
         "agrees": 52,
         "disagrees": 54
       },
       {
         "sid": 6,
-        "score": -0.032,
-        "polarity": 0.655,
+        "score": -0.035,
+        "polarity": 0.799,
         "seen": 115,
         "agrees": 45,
         "disagrees": 48
       },
       {
         "sid": 15,
-        "score": -0.057,
-        "polarity": 0.765,
+        "score": -0.06,
+        "polarity": 0.486,
         "seen": 114,
         "agrees": 43,
         "disagrees": 51
       },
       {
         "sid": 13,
-        "score": -0.224,
-        "polarity": 0.727,
+        "score": -0.227,
+        "polarity": 0.864,
         "seen": 115,
         "agrees": 37,
         "disagrees": 62
