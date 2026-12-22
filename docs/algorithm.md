@@ -23,6 +23,7 @@
 - 群數 k 從 2 到 5 逐一嘗試。僅保留 silhouette ≥ 0.5 且每群至少 2 人的候選，再依 silhouette 與前次群數選定 k。
 - k-means：k-means++ 初始化、加權 Lloyd 迭代、空群修補、4 次重啟取 inertia 最低。
 - 入圖人數不足 4 人、所有點重合、無合格候選，或選定分群解釋的原始投票變異不足三分之二時，入圖者以單群（k=1）呈現。單群不代表全體一致。
+- 分不分群、分成幾群，由 `core/groups` 決定，附有已證明的定律（見 [core/README.md](../core/README.md)）。k-means 與 silhouette 的量測仍在 `kmeans.ts`。
 
 ### 4. 代表性陳述（`repness.ts`）
 

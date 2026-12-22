@@ -77,7 +77,7 @@ The mathematical Polis pipeline (PCA, k-means clustering, consensus detection, a
 
 ## Verified core
 
-Six parts of the Worker are written in [Bend](https://github.com/bendlang/bend) and come with 206 laws that a proof checker verifies for every input: which counts may be published, what the report may cite, how lines of tension are chosen, how exports are quoted, what AI may spend, and the seeded generator. The Worker runs the JavaScript that Bend emits, so nobody needs Bend to run or deploy it. [core/README.md](core/README.md) explains how to change a kernel and what the laws do not cover.
+Seven parts of the Worker are written in [Bend](https://github.com/bendlang/bend) and come with 240 laws that a proof checker verifies for every input: whether the map has groups and how many, which counts may be published, what the report may cite, how lines of tension are chosen, how exports are quoted, what AI may spend, and the seeded generator. The Worker runs the JavaScript that Bend emits, so nobody needs Bend to run or deploy it. [core/README.md](core/README.md) explains how to change a kernel and what the laws do not cover.
 
 ## License and naming
 

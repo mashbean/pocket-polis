@@ -1,11 +1,12 @@
 # Verified core
 
-Six parts of the Worker are written in [Bend](https://github.com/bendlang/bend) and proved there. The Worker runs the JavaScript that Bend emits. TypeScript keeps the rest: SQL, HTTP, AI calls, prompts, and the map itself. It reads the facts, asks a kernel, and carries out the answer.
+Seven parts of the Worker are written in [Bend](https://github.com/bendlang/bend) and proved there. The Worker runs the JavaScript that Bend emits. TypeScript keeps the rest: SQL, HTTP, AI calls, prompts, and the measuring behind the map. It reads the facts, asks a kernel, and carries out the answer.
 
 | Kernel | Decides | Laws |
 |---|---|---:|
 | `random` | the hash of a seed, the seeded generator | 4 |
 | `text` | CSV quoting, spreadsheet formulas, published times, the calendar | 45 |
+| `groups` | whether the map has groups, and how many | 34 |
 | `privacy` | which counts may be published, vote tallies, consensus evidence | 44 |
 | `evidence` | what the written report may cite, name and rank | 33 |
 | `diverse` | the lines of tension (DiverseBJR) | 54 |
@@ -47,7 +48,8 @@ The roundtrip turns every crate back into Bend, where a proof shows for every in
 
 - **Bend's JavaScript.** The laws hold for the kernel. That the emitted code does the same is tested against the TypeScript it replaced, not proved.
 - **The adapters.** Reading a row, rounding a fraction and picking the right statement happen in TypeScript.
-- **The map.** PCA, k-means, the number of groups and the bridging scores stay in TypeScript.
+- **The measuring.** PCA, k-means, silhouettes and the bridging scores stay in TypeScript. `groups` decides from their numbers, so a poor k-means still gives poor groups.
+- **The last digits of two thirds.** `groups` checks in whole numbers whether the groups explain two thirds of all differences. It rounds in their favour: a share of exactly two thirds always counts, and one that misses by no more than the rounding may count too.
 
 ## Traps
 
