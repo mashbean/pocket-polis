@@ -43,12 +43,8 @@ interface DirCounts {
   seen: number;
 }
 
-/** 每群 × 每陳述 × 每方向的票數統計 */
-function tallyByGroup(
-  matrix: VoteMatrix,
-  assignments: number[],
-  k: number,
-): { agree: DirCounts[][]; disagree: DirCounts[][] } {
+/** 每群 × 每陳述的票數，依群排列 */
+function countByGroup(matrix: VoteMatrix, assignments: number[], k: number): Counted[] {
   const nS = matrix.sids.length;
   const boxes = new BallotBoxes(k * nS);
   matrix.raw.forEach((row, i) => {
@@ -57,12 +53,36 @@ function tallyByGroup(
       if (v !== null) boxes.cast(g * nS + j, v);
     });
   });
-  const counted = boxes.counts();
+  return boxes.counts();
+}
+
+/** 每群 × 每陳述 × 每方向的票數統計 */
+function tallyByGroup(
+  matrix: VoteMatrix,
+  assignments: number[],
+  k: number,
+): { agree: DirCounts[][]; disagree: DirCounts[][] } {
+  const nS = matrix.sids.length;
+  const counted = countByGroup(matrix, assignments, k);
   const table = (succ: (c: Counted) => number): DirCounts[][] =>
     Array.from({ length: k }, (_, g) =>
       counted.slice(g * nS, (g + 1) * nS).map((c) => ({ succ: succ(c), seen: c.seen })),
     );
   return { agree: table((c) => c.agrees), disagree: table((c) => c.disagrees) };
+}
+
+/** 每陳述一列、每群一格的作答統計，附各群人數 */
+export function answersByGroup(matrix: VoteMatrix, assignments: number[], k: number) {
+  const people = new Array<number>(k).fill(0);
+  for (const g of assignments) people[g]! += 1;
+  const nS = matrix.sids.length;
+  const counted = countByGroup(matrix, assignments, k);
+  return matrix.sids.map((_, j) =>
+    people.map((size, g) => {
+      const { agrees, disagrees, seen } = counted[g * nS + j]!;
+      return { people: size, agrees, disagrees, seen };
+    }),
+  );
 }
 
 const pseudoProb = (c: DirCounts) => (c.succ + 1) / (c.seen + 2);

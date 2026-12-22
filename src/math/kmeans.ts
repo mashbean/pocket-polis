@@ -1,3 +1,5 @@
+import { attempts, divisible, MARGIN, select, settle } from "../core/groups";
+
 export interface Point {
   x: number;
   y: number;
@@ -173,7 +175,7 @@ export interface GroupingResult {
 
 // k-smoothing（官方 polis 行為）：k 只有在新的 silhouette 明顯更好時才改變，
 // 避免每次重算群數跳動。
-export const K_SMOOTHING_BUFFER = 0.02;
+export const K_SMOOTHING_BUFFER = MARGIN;
 
 /** 從各 k 的 silhouette 分數中選 k：預設取最高分；前一次的 k 在差距
  * 未超過 buffer 時優先保留。 */
@@ -181,13 +183,7 @@ export function selectK(
   scores: { k: number; sil: number }[],
   previousK: number | null,
 ): number {
-  let best = scores[0]!;
-  for (const s of scores) if (s.sil > best.sil) best = s;
-  if (previousK !== null) {
-    const prev = scores.find((s) => s.k === previousK);
-    if (prev && best.sil - prev.sil <= K_SMOOTHING_BUFFER) return prev.k;
-  }
-  return best.k;
+  return select(scores, previousK);
 }
 
 /**
@@ -197,6 +193,7 @@ export function selectK(
  * base center 以所代表的人數加權，避免稀疏區域左右群數選擇。
  * 只有 silhouette >= 0.5 且每群至少兩人的候選才視為可區分的群，
  * 否則保留一個大群；k-smoothing 亦不得保留弱分群。
+ * 這些規則都在 core/groups 核心（定律見 core/groups/LAWS.bend）；這裡只負責 k-means 與 silhouette 的量測。
  */
 export function chooseGroups(
   points: Point[],
@@ -207,14 +204,7 @@ export function chooseGroups(
   if (n === 0) return { k: 0, assignments: [], centers: [], silhouette: null };
 
   const distinct = new Set(points.map((p) => `${p.x.toFixed(9)},${p.y.toFixed(9)}`)).size;
-  if (n < 4 || distinct < 2) {
-    return {
-      k: 1,
-      assignments: new Array(n).fill(0),
-      centers: [centroid(points)],
-      silhouette: null,
-    };
-  }
+  if (!divisible(n, distinct)) return oneGroup(points);
 
   let basePoints = points;
   let baseWeights = new Array<number>(n).fill(1);
@@ -227,26 +217,13 @@ export function chooseGroups(
     for (const a of base.assignments) baseWeights[a]! += 1;
   }
 
-  const kMax = Math.min(5, distinct, basePoints.length - 1);
-  const candidates: { k: number; result: KMeansResult; sil: number }[] = [];
-  for (let k = 2; k <= kMax; k++) {
+  const candidates = attempts(distinct, basePoints.length).map((k) => {
     const result = kmeans(basePoints, baseWeights, k, rng);
-    const sil = silhouette(basePoints, result.assignments, k, baseWeights);
-    const sizes = new Array<number>(k).fill(0);
-    result.assignments.forEach((group, i) => { sizes[group]! += baseWeights[i]!; });
-    if (sil >= 0.5 && sizes.every((size) => size >= 2)) candidates.push({ k, result, sil });
-  }
-  if (candidates.length === 0) {
-    return {
-      k: 1,
-      assignments: new Array(n).fill(0),
-      centers: [centroid(points)],
-      silhouette: null,
-    };
-  }
-
-  const chosenK = selectK(candidates.map(({ k, sil }) => ({ k, sil })), previousK);
-  const best = candidates.find((c) => c.k === chosenK)!;
+    return { k, result, groups: result.assignments, sil: silhouette(basePoints, result.assignments, k, baseWeights) };
+  });
+  const chosenK = settle(candidates, baseWeights, previousK);
+  const best = candidates.find((c) => c.k === chosenK);
+  if (!best) return oneGroup(points);
 
   let assignments: number[];
   if (baseAssignOfParticipant) {
@@ -255,6 +232,11 @@ export function chooseGroups(
     assignments = best.result.assignments;
   }
   return { k: best.k, assignments, centers: best.result.centers, silhouette: best.sil };
+}
+
+/** 所有人同在一群 */
+export function oneGroup(points: Point[]): GroupingResult {
+  return { k: 1, assignments: new Array(points.length).fill(0), centers: [centroid(points)], silhouette: null };
 }
 
 function centroid(points: Point[]): Point {
