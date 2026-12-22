@@ -21,6 +21,8 @@
     "deploy:dry": "wrangler deploy --dry-run",
     "typecheck": "tsc --noEmit",
     "types": "wrangler types",
+    "core:build": "node scripts/core.mjs build",
+    "core:check": "node scripts/core.mjs check",
     "test": "vitest run",
     "check": "npm run typecheck && npm test && npm run deploy:dry"
   },

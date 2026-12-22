@@ -1,0 +1,29 @@
+{
+  "bend": "bend 2.0.41",
+  "files": {
+    "core/diverse/kernel.bend": "26d11a2fdaf27d8e1e209f855eb70a963b184fbc10618ea923727241e7c47f47",
+    "core/diverse/LAWS.bend": "a8b0eecbcd858dc4b3635ad38b57963d17acdbc9d05e9afe0037fe77817b01c2",
+    "core/diverse/PROOF.bend": "4d1a134d6f3fd9c0e0f6b7a80175bb2e95a608e28f35d4d739231ce62729c2aa",
+    "src/core/diverse.generated.mjs": "6a5dd8569a15ceecc845307dd68c921e1a01d76e03f99efd0c996ec98596590f",
+    "core/evidence/kernel.bend": "9b7e6ad5c4166d433f6f87674921f6fb6b34a9859357097b3deaa0a51bec3209",
+    "core/evidence/LAWS.bend": "b4645a2cafd587fab66573b63f48ebbb3358c426ab9c1ab33eb56decc0792116",
+    "core/evidence/PROOF.bend": "e240c99174c6ef4f3883bf36ac4309413260bbabd33274f4d32e7b0a9befb6df",
+    "src/core/evidence.generated.mjs": "4e0a5df2276969e9dfe5e052784c8ebcadffd4945ae0ba44c621488ba1a247a6",
+    "core/ledger/kernel.bend": "e3256390c3b13ee619870387b55da6814c226d488754b7c37ac1c45144923741",
+    "core/ledger/LAWS.bend": "75d1d9e4db690312aab25bb938fc24564ad7e230ae98075452b82b50ff44429e",
+    "core/ledger/PROOF.bend": "405f8a91b3aaf823f7285e70d2cb7aaf3b7bfd7b718868bcb3ee0b451b1c2da5",
+    "src/core/ledger.generated.mjs": "ab81a45c2b24b8c7b88040cde74fb94d8add1accad96deea4f006aedb451abd8",
+    "core/privacy/kernel.bend": "4939a1f7cd30f737517eae59e70cbafd43d9a3ac8cf383bb804988c39dc4e59e",
+    "core/privacy/LAWS.bend": "9322a2d9b7aaebd0964f05cd7d44b84be62185e136da4eea37f0e139fc4e33e8",
+    "core/privacy/PROOF.bend": "73eb429d54d7c50dfb0519a84d629149f313d06e97737211da901dc4932bd5e6",
+    "src/core/privacy.generated.mjs": "94d1277f94ee12b5acb4bec635b20137715c3f0aedff59d65b634dd3de9c1a0e",
+    "core/random/kernel.bend": "8044d4b39befd46665b50cfee56550444ac05d08ec1bfbbe289dd3358db62ac8",
+    "core/random/LAWS.bend": "f5d45a0314dfba6538ef77b1902db746251619d51c2500e9810e9e60479568e4",
+    "core/random/PROOF.bend": "17da2de921eaa199cec44fa944e1b18519502a184a796f609aef40acd77d98b0",
+    "src/core/random.generated.mjs": "29d5e52d433e1160c7a0082a2b2ade056c64c87de40327a8f20fe5f661e1bcff",
+    "core/text/kernel.bend": "d8c8e8022ca61a0c983b9ed33c1ecae79c4bd25819ed3863bf4a8b388b1e366a",
+    "core/text/LAWS.bend": "9178a6ccd3bd7e013fc6afc3165489c135dc90c3bf560812283ca1f1845a7bd7",
+    "core/text/PROOF.bend": "07f2aaf190b8c8194fed61d3680d1a05eaeaeb1799d632f9f1ba34d71eec6a0c",
+    "src/core/text.generated.mjs": "3b111f1b500011426fa581f2ae2fff39bc991ea2fe4f33da2a8e6bde62b5ea85"
+  }
+}

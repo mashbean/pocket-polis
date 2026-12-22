@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { accessibleTextColor, el, statementRowAttrs } from "../public/js/common.js";
 import { projectLocalParticipant } from "../public/js/opinion-map.js";
+import { laneFiles, lanes } from "../scripts/core.mjs";
 import { resolveQueueName } from "../scripts/ensure-queue.mjs";
 import { STRINGS, t } from "../public/js/i18n.js";
 
@@ -566,6 +567,36 @@ describe("el() 選填子節點", () => {
       expect(node.children).not.toContain("undefined");
     } finally {
       delete globalThis.document;
+    }
+  });
+});
+
+describe("已驗證核心（core/）", () => {
+  it("產生的模組、核心、定律與證明都和 core.lock.json 一致；改了任何一個就得重新證明", () => {
+    const lock = JSON.parse(read("core/core.lock.json"));
+    expect(Object.assign({}, ...lanes().map(laneFiles))).toEqual(lock.files);
+  });
+
+  // 型別宣告是手寫的。名稱對不上時 Bend 的 match 不會報錯，而是落到最後一個分支。
+  it("型別宣告裡的建構子、欄位與函式都存在於核心", () => {
+    for (const lane of lanes()) {
+      const kernel = read(`core/${lane}/kernel.bend`);
+      const declared = read(`src/core/${lane}.generated.d.mts`);
+      const fields = new Map(
+        [...kernel.matchAll(/^  ([A-Z]\w*)\{((?:\w+: [^{}]*)?)\}$/gm)].map(([, name, list]) => [
+          name,
+          [...list.matchAll(/(\w+): /g)].map(([, field]) => field),
+        ]),
+      );
+      const tags = [...new Set([...declared.matchAll(/"([A-Z]\w*)"/g)].map(([, tag]) => tag))];
+      const functions = [...declared.matchAll(/^  readonly (\w+): \(/gm)].map(([, name]) => name);
+      expect(tags.filter((tag) => !fields.has(tag)), `${lane}: constructors`).toEqual([]);
+      expect(
+        tags.flatMap((tag) => fields.get(tag)).filter((field) => !declared.includes(`readonly ${field}: `)),
+        `${lane}: fields`,
+      ).toEqual([]);
+      expect(functions.filter((name) => !kernel.includes(`\ndef ${name}(`)), `${lane}: functions`).toEqual([]);
+      expect(functions, `${lane}: declares nothing`).not.toEqual([]);
     }
   });
 });

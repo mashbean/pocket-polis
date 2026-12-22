@@ -1,3 +1,5 @@
+import kernel, { type Column, type Entry, type Share } from "../core/diverse.generated.mjs";
+import { itemsOf, listOf } from "../core/host";
 import type { VoteMatrix } from "./matrix";
 import type { DiverseTensionStance, DiverseTensionsResult } from "./types";
 
@@ -9,6 +11,9 @@ import type { DiverseTensionStance, DiverseTensionsResult } from "./types";
  * - Stage 1 依配額 r_j = floor(n/k) (+1) 挑選高支持立場，優先排除 ε-鄰居（Jaccard 距離 <= ε），
  *   並以貪婪可行性模擬器確認其餘配額仍可滿足時才鎖定鄰居，保留 BJR 保證；
  * - Stage 2 在非 ε-鄰居中最大化尚未被已選立場涵蓋的參與者數（若零新增則提前結束）。
+ *
+ * Every decision above is made by core/diverse/kernel.bend, which has the laws. This file
+ * counts the votes, packs the supporters of each stance into words, and rounds what is shown.
  */
 export const MIN_DIVERSE_TENSION_PARTICIPANTS = 4;
 export const DEFAULT_DIVERSE_TENSION_K = 5;
@@ -29,136 +34,41 @@ export interface DiverseBjrOptions {
   allowedSids?: ReadonlySet<number>;
 }
 
-interface CandidateStatement {
-  col: number;
-  sid: number;
-  seen: number;
-  agrees: number;
-  disagrees: number;
-  passes: number;
-  oppRate: number;
+/** The kernel multiplies two counts, or a count and a denominator of twice that size, below 2^48. */
+const LARGEST_COUNT = 2 ** 23;
+const LARGEST_OPTION = 2 ** 32;
+
+/** Math.max(1, Math.floor(value)) as a whole number, or null where that is NaN. */
+function wholeOption(value: number): number | null {
+  const whole = Math.floor(value);
+  return Number.isNaN(whole) ? null : Math.min(Math.max(1, whole), LARGEST_OPTION);
 }
 
-interface StanceCandidate {
-  sid: number;
-  direction: "agree" | "disagree";
-  supportCount: number;
-  seen: number;
-  agrees: number;
-  disagrees: number;
-  passes: number;
-  oppRate: number;
-  bits: Uint32Array;
-}
-
-function popcount32(x: number): number {
-  let v = x >>> 0;
-  v = v - ((v >>> 1) & 0x55555555);
-  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-  v = (v + (v >>> 4)) & 0x0f0f0f0f;
-  return Math.imul(v, 0x01010101) >>> 24;
-}
-
-function popcountBits(bits: Uint32Array, words: number): number {
-  let total = 0;
-  for (let w = 0; w < words; w++) {
-    total += popcount32(bits[w]!);
-  }
-  return total;
-}
-
-function andPopcount(a: Uint32Array, b: Uint32Array, words: number): number {
-  let total = 0;
-  for (let w = 0; w < words; w++) {
-    const x = a[w]! & b[w]!;
-    if (x !== 0) total += popcount32(x);
-  }
-  return total;
-}
-
-function andNotPopcount(a: Uint32Array, covered: Uint32Array, words: number): number {
-  let total = 0;
-  for (let w = 0; w < words; w++) {
-    const x = a[w]! & ~covered[w]!;
-    if (x !== 0) total += popcount32(x);
-  }
-  return total;
-}
-
-function initAllOnesBitset(n: number, words: number): Uint32Array {
-  const bits = new Uint32Array(words);
-  bits.fill(0xffffffff);
-  const rem = n & 31;
-  if (rem !== 0 && words > 0) {
-    bits[words - 1] = 0xffffffff >>> (32 - rem);
-  }
-  return bits;
-}
-
-function removeTopRBits(target: Uint32Array, maskBits: Uint32Array, r: number, words: number): void {
-  let remaining = r;
-  for (let w = 0; w < words && remaining > 0; w++) {
-    let overlap = (target[w]! & maskBits[w]!) >>> 0;
-    while (overlap !== 0 && remaining > 0) {
-      const lsb = (overlap & -overlap) >>> 0;
-      target[w] = (target[w]! ^ lsb) >>> 0;
-      overlap = (overlap ^ lsb) >>> 0;
-      remaining--;
+/**
+ * The smallest fraction that `holds` accepts among those with a denominator up to `limit`.
+ * `holds` is the floating-point test of the threshold and must not turn false as the fraction
+ * grows. Any count / total with total <= limit then passes the floating-point test exactly when
+ * it is at least this fraction, which the kernel decides in whole numbers.
+ */
+function leastShare(holds: (top: number, bottom: number) => boolean, limit: number): Share {
+  if (holds(0, 1)) return { $: "Share", top: 0, bottom: 1 };
+  if (!holds(1, 1)) return { $: "Share", top: 1, bottom: 0 };
+  let lowTop = 0;
+  let lowBottom = 1;
+  let top = 1;
+  let bottom = 1;
+  while (lowBottom + bottom <= limit) {
+    const midTop = lowTop + top;
+    const midBottom = lowBottom + bottom;
+    if (holds(midTop, midBottom)) {
+      top = midTop;
+      bottom = midBottom;
+    } else {
+      lowTop = midTop;
+      lowBottom = midBottom;
     }
   }
-}
-
-function computeBudgets(n: number, k: number): number[] {
-  if (k <= 0) return [];
-  const q = Math.floor(n / k);
-  const rem = n % k;
-  const budgets = new Array<number>(k);
-  for (let t = 0; t < k; t++) {
-    budgets[t] = t < rem ? q + 1 : q;
-  }
-  return budgets;
-}
-
-function compareStanceMetadata(a: StanceCandidate, b: StanceCandidate): number {
-  if (b.oppRate !== a.oppRate) return b.oppRate - a.oppRate;
-  if (b.supportCount !== a.supportCount) return b.supportCount - a.supportCount;
-  if (a.sid !== b.sid) return a.sid - b.sid;
-  return a.direction === b.direction ? 0 : a.direction === "agree" ? -1 : 1;
-}
-
-function greedyFeasibleBitset(
-  V: Uint32Array,
-  budgets: number[],
-  startIdx: number,
-  selected: Uint8Array,
-  proposedIneligible: Uint8Array,
-  stances: StanceCandidate[],
-  words: number,
-  simV: Uint32Array,
-  simSelected: Uint8Array,
-): boolean {
-  if (startIdx >= budgets.length) return true;
-  simV.set(V);
-  simSelected.set(selected);
-  const m = stances.length;
-
-  for (let bIdx = startIdx; bIdx < budgets.length; bIdx++) {
-    const rb = budgets[bIdx]!;
-    let best = -1;
-    let bestCount = -1;
-    for (let o = 0; o < m; o++) {
-      if (simSelected[o]! || proposedIneligible[o]!) continue;
-      const count = andPopcount(stances[o]!.bits, simV, words);
-      if (count >= rb && count > bestCount) {
-        bestCount = count;
-        best = o;
-      }
-    }
-    if (best === -1) return false;
-    simSelected[best] = 1;
-    removeTopRBits(simV, stances[best]!.bits, rb, words);
-  }
-  return true;
+  return { $: "Share", top, bottom };
 }
 
 function round4(x: number): number {
@@ -174,16 +84,14 @@ export function diverseBjrTensions(
 ): DiverseTensionsResult | null {
   const n = matrix.pids.length;
   const mCols = matrix.sids.length;
-  if (n < MIN_DIVERSE_TENSION_PARTICIPANTS || mCols === 0) return null;
+  if (mCols === 0) return null;
 
-  const targetK = Math.max(1, Math.floor(opts.targetK ?? DEFAULT_DIVERSE_TENSION_K));
+  const target = wholeOption(opts.targetK ?? DEFAULT_DIVERSE_TENSION_K);
+  const most = wholeOption(opts.maxCandidateStatements ?? MAX_CANDIDATE_STATEMENTS);
+  const least = wholeOption(opts.minSupport ?? MIN_STANCE_SUPPORT);
+  if (target === null || most === null || least === null) return null;
   const epsilon = opts.epsilon ?? DEFAULT_DIVERSE_TENSION_EPS;
   const minOppositionRate = opts.minOppositionRate ?? MIN_CONTESTED_OPPOSITION_RATE;
-  const maxCandidateStatements = Math.max(
-    1,
-    Math.floor(opts.maxCandidateStatements ?? MAX_CANDIDATE_STATEMENTS),
-  );
-  const minSupport = Math.max(1, Math.floor(opts.minSupport ?? MIN_STANCE_SUPPORT));
 
   const seen = new Uint32Array(mCols);
   const agrees = new Uint32Array(mCols);
@@ -203,287 +111,95 @@ export function diverseBjrTensions(
     }
   }
 
-  const minSeen = Math.max(4, Math.min(20, Math.ceil(n * 0.1)));
+  let largestSeen = 1;
+  const columns: Column[] = [];
   const allowedSids = opts.allowedSids;
-  const candidateCols: CandidateStatement[] = [];
   for (let j = 0; j < mCols; j++) {
     const sid = sids[j]!;
-    if (allowedSids && !allowedSids.has(sid)) continue;
-    const s = seen[j]!;
-    if (s < minSeen) continue;
-    const a = agrees[j]!;
-    const d = disagrees[j]!;
-    const oppRate = Math.min(a, d) / s;
-    if (oppRate < minOppositionRate) continue;
-    candidateCols.push({
+    if (!Number.isSafeInteger(sid) || sid < 0) return null;
+    if (seen[j]! > largestSeen) largestSeen = seen[j]!;
+    columns.push({
+      $: "Column",
       col: j,
       sid,
-      seen: s,
-      agrees: a,
-      disagrees: d,
-      passes: passes[j]!,
-      oppRate,
+      allowed: !allowedSids || allowedSids.has(sid),
+      agrees: agrees[j]!,
+      disagrees: disagrees[j]!,
+      seen: seen[j]!,
     });
   }
-  if (candidateCols.length === 0) return null;
+  if (n > LARGEST_COUNT || largestSeen > LARGEST_COUNT) return null;
 
-  candidateCols.sort((a, b) => {
-    if (b.oppRate !== a.oppRate) return b.oppRate - a.oppRate;
-    if (b.seen !== a.seen) return b.seen - a.seen;
-    return a.sid - b.sid;
-  });
-  const keptCols = candidateCols.slice(0, maxCandidateStatements);
+  const stances = itemsOf(
+    kernel.shortlist(
+      {
+        $: "Rule",
+        crowd: n,
+        share: leastShare((top, bottom) => !(top / bottom < minOppositionRate), largestSeen),
+        most,
+        least,
+      },
+      listOf(columns),
+    ),
+  );
+  if (stances.length === 0) return null;
 
   const words = (n + 31) >>> 5;
-  const stances: StanceCandidate[] = [];
-  const agreeStanceByCol = new Int32Array(mCols).fill(-1);
-  const disagreeStanceByCol = new Int32Array(mCols).fill(-1);
-
-  for (const c of keptCols) {
-    if (c.agrees >= minSupport) {
-      agreeStanceByCol[c.col] = stances.length;
-      stances.push({
-        sid: c.sid,
-        direction: "agree",
-        supportCount: c.agrees,
-        seen: c.seen,
-        agrees: c.agrees,
-        disagrees: c.disagrees,
-        passes: c.passes,
-        oppRate: c.oppRate,
-        bits: new Uint32Array(words),
-      });
-    }
-    if (c.disagrees >= minSupport) {
-      disagreeStanceByCol[c.col] = stances.length;
-      stances.push({
-        sid: c.sid,
-        direction: "disagree",
-        supportCount: c.disagrees,
-        seen: c.seen,
-        agrees: c.agrees,
-        disagrees: c.disagrees,
-        passes: c.passes,
-        oppRate: c.oppRate,
-        bits: new Uint32Array(words),
-      });
-    }
-  }
-  const m = stances.length;
-  if (m === 0) return null;
-
+  const agreeBits = new Array<Uint32Array | undefined>(mCols);
+  const disagreeBits = new Array<Uint32Array | undefined>(mCols);
+  const packed = stances.map((stance) => {
+    const bits = new Uint32Array(words);
+    (stance.agree ? agreeBits : disagreeBits)[stance.of.col] = bits;
+    return bits;
+  });
   for (let i = 0; i < n; i++) {
     const wordIdx = i >>> 5;
     const mask = 1 << (i & 31);
     const row = raw[i]!;
     for (let j = 0; j < mCols; j++) {
       const v = row[j];
-      if (v === 1) {
-        const idx = agreeStanceByCol[j]!;
-        if (idx >= 0) stances[idx]!.bits[wordIdx] = (stances[idx]!.bits[wordIdx]! | mask) >>> 0;
-      } else if (v === -1) {
-        const idx = disagreeStanceByCol[j]!;
-        if (idx >= 0) stances[idx]!.bits[wordIdx] = (stances[idx]!.bits[wordIdx]! | mask) >>> 0;
-      }
+      const bits = v === 1 ? agreeBits[j] : v === -1 ? disagreeBits[j] : undefined;
+      if (bits) bits[wordIdx] = (bits[wordIdx]! | mask) >>> 0;
     }
   }
+  const entries = stances.map(
+    (stance, o): Entry => ({ $: "Entry", stance, bits: listOf(packed[o]!) }),
+  );
 
-  const distMatrix = new Float64Array(m * m);
-  const epsNeighbors: number[][] = Array.from({ length: m }, () => []);
-  for (let i = 0; i < m; i++) {
-    const si = stances[i]!;
-    for (let j = i + 1; j < m; j++) {
-      const sj = stances[j]!;
-      const inter = andPopcount(si.bits, sj.bits, words);
-      const union = si.supportCount + sj.supportCount - inter;
-      const dist = union === 0 ? 0 : 1 - inter / union;
-      distMatrix[i * m + j] = dist;
-      distMatrix[j * m + i] = dist;
-      if (dist <= epsilon || si.sid === sj.sid) {
-        epsNeighbors[i]!.push(j);
-        epsNeighbors[j]!.push(i);
-      }
-    }
-  }
-
-  const effectiveK = Math.min(targetK, m);
-  const budgets = computeBudgets(n, effectiveK);
-
-  const V = initAllOnesBitset(n, words);
-  const covered = new Uint32Array(words);
-  const selected = new Uint8Array(m);
-  const ineligible = new Uint8Array(m);
-  const proposedIneligible = new Uint8Array(m);
-  const simV = new Uint32Array(words);
-  const simSelected = new Uint8Array(m);
-
-  const chosenIndices: number[] = [];
-  const chosenStances: DiverseTensionStance[] = [];
-
-  for (let t = 0; t < budgets.length; t++) {
-    const r = budgets[t]!;
-
-    // Stage 1: 優先挑選尚未落入 ε-鄰居且在 V 中達標者；若全遭排除才退回全體達標者以保留 BJR 保證
-    let bestElig = -1;
-    let bestEligCount = -1;
-    let bestAny = -1;
-    let bestAnyCount = -1;
-
-    for (let o = 0; o < m; o++) {
-      if (selected[o]!) continue;
-      const count = andPopcount(stances[o]!.bits, V, words);
-      if (count < r) continue;
-
-      if (bestAny === -1 || isBetterStage1(o, count, bestAny, bestAnyCount, stances, epsNeighbors)) {
-        bestAny = o;
-        bestAnyCount = count;
-      }
-      if (
-        !ineligible[o]! &&
-        (bestElig === -1 || isBetterStage1(o, count, bestElig, bestEligCount, stances, epsNeighbors))
-      ) {
-        bestElig = o;
-        bestEligCount = count;
-      }
-    }
-
-    let pick = bestElig !== -1 ? bestElig : bestAny;
-
-    if (pick === -1) {
-      // Stage 2: 在非 ε-鄰居中最大化新涵蓋人數；若無非鄰居則退回未選集；若零新增則提前結束
-      const stage2MinSupport = Math.max(MIN_STANCE_SUPPORT, Math.ceil(MIN_STAGE2_SUPPORT_SHARE * n));
-      let bestS2Elig = -1;
-      let bestS2EligNew = -1;
-      let bestS2Any = -1;
-      let bestS2AnyNew = -1;
-
-      for (let o = 0; o < m; o++) {
-        if (selected[o]!) continue;
-        if (stances[o]!.supportCount < stage2MinSupport) continue;
-        const newly = andNotPopcount(stances[o]!.bits, covered, words);
-        if (bestS2Any === -1 || isBetterStage2(o, newly, bestS2Any, bestS2AnyNew, stances, epsNeighbors)) {
-          bestS2Any = o;
-          bestS2AnyNew = newly;
-        }
-        if (
-          !ineligible[o]! &&
-          (bestS2Elig === -1 || isBetterStage2(o, newly, bestS2Elig, bestS2EligNew, stances, epsNeighbors))
-        ) {
-          bestS2Elig = o;
-          bestS2EligNew = newly;
-        }
-      }
-
-      if (bestS2Elig !== -1) {
-        if (bestS2EligNew <= 0) break;
-        pick = bestS2Elig;
-      } else if (bestS2Any !== -1 && bestS2AnyNew > 0) {
-        pick = bestS2Any;
-      } else {
-        break;
-      }
-    }
-
-    const picked = stances[pick]!;
-    const newlyCovered = andNotPopcount(picked.bits, covered, words);
-
-    chosenIndices.push(pick);
-    chosenStances.push({
-      sid: picked.sid,
-      direction: picked.direction,
-      supportCount: picked.supportCount,
-      supportShare: round4(picked.supportCount / n),
-      newlyCovered,
-      seen: picked.seen,
-      agrees: picked.agrees,
-      disagrees: picked.disagrees,
-      passes: picked.passes,
-    });
-
-    selected[pick] = 1;
-    for (let w = 0; w < words; w++) {
-      covered[w] = (covered[w]! | picked.bits[w]!) >>> 0;
-    }
-    removeTopRBits(V, picked.bits, r, words);
-
-    const nbrs = epsNeighbors[pick]!;
-    if (nbrs.length > 0 && t + 1 < budgets.length) {
-      proposedIneligible.set(ineligible);
-      for (let idx = 0; idx < nbrs.length; idx++) {
-        proposedIneligible[nbrs[idx]!] = 1;
-      }
-      if (
-        greedyFeasibleBitset(
-          V,
-          budgets,
-          t + 1,
-          selected,
-          proposedIneligible,
-          stances,
-          words,
-          simV,
-          simSelected,
-        )
-      ) {
-        ineligible.set(proposedIneligible);
-      }
-    }
-  }
-
+  const outcome = kernel.select(
+    n,
+    target,
+    leastShare((top, bottom) => 1 - top / bottom <= epsilon, 2 * largestSeen),
+    listOf(entries),
+  );
+  const chosenStances = itemsOf(outcome.picks).map((pick): DiverseTensionStance => {
+    const stance = pick.cand.stance;
+    const supportCount = kernel.support(stance);
+    return {
+      sid: stance.of.sid,
+      direction: stance.agree ? "agree" : "disagree",
+      supportCount,
+      supportShare: round4(supportCount / n),
+      newlyCovered: pick.fresh,
+      seen: stance.of.seen,
+      agrees: stance.of.agrees,
+      disagrees: stance.of.disagrees,
+      passes: passes[stance.of.col]!,
+    };
+  });
   if (chosenStances.length === 0) return null;
 
-  const coveredCount = popcountBits(covered, words);
-  let minPairwiseDistance: number | null = null;
-  if (chosenIndices.length >= 2) {
-    let minD = Infinity;
-    for (let i = 0; i < chosenIndices.length; i++) {
-      const a = chosenIndices[i]!;
-      for (let j = i + 1; j < chosenIndices.length; j++) {
-        const b = chosenIndices[j]!;
-        const d = distMatrix[a * m + b]!;
-        if (d < minD) minD = d;
-      }
-    }
-    minPairwiseDistance = Number.isFinite(minD) ? round4(minD) : null;
-  }
-
+  const closest = outcome.closest;
   return {
     method: "diverse-bjr-bipolar",
-    targetK: effectiveK,
+    targetK: outcome.slots,
     epsilon,
     nParticipants: n,
-    minSeen,
-    coveredCount,
-    coverageRatio: round4(coveredCount / n),
-    minPairwiseDistance,
+    minSeen: kernel.floor(n),
+    coveredCount: outcome.covered,
+    coverageRatio: round4(outcome.covered / n),
+    minPairwiseDistance:
+      closest.$ === "None" ? null : round4(1 - closest.value.inter / closest.value.union),
     stances: chosenStances,
   };
-}
-
-function isBetterStage1(
-  cand: number,
-  candCount: number,
-  cur: number,
-  curCount: number,
-  stances: StanceCandidate[],
-  epsNeighbors: number[][],
-): boolean {
-  if (candCount !== curCount) return candCount > curCount;
-  const nbrDiff = epsNeighbors[cand]!.length - epsNeighbors[cur]!.length;
-  if (nbrDiff !== 0) return nbrDiff < 0;
-  return compareStanceMetadata(stances[cand]!, stances[cur]!) < 0;
-}
-
-function isBetterStage2(
-  cand: number,
-  candNew: number,
-  cur: number,
-  curNew: number,
-  stances: StanceCandidate[],
-  epsNeighbors: number[][],
-): boolean {
-  if (candNew !== curNew) return candNew > curNew;
-  const metaDiff = compareStanceMetadata(stances[cand]!, stances[cur]!);
-  if (metaDiff !== 0) return metaDiff < 0;
-  return epsNeighbors[cand]!.length < epsNeighbors[cur]!.length;
 }
