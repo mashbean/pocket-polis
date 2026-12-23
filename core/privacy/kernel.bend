@@ -251,3 +251,26 @@ def gate(open: Bool, +k: Nat, participants: Nat, +ss: +List<Stance>) -> Tensions
 
 def tensions(+k: Nat, people: Nat, participants: Nat, +ss: +List<Stance>) -> Tensions:
   gate(Bool.and(reaches(k, people), all_thick(k, ss)), k, participants, ss)
+
+# ---------------------------------------------------------------------------
+
+def unit(b: Bool) -> Nat:
+  match b:
+    case True{}:
+      1n
+    case False{}:
+      0n
+
+# How many stand before somebody at this place. The best place is 0, and equal
+# scores share a place.
+def before(places: +List<Nat>, +mine: Nat) -> Nat:
+  match places:
+    case Nil{}:
+      0n
+    case Con{p, rest}:
+      Nat.add(unit(Nat.is_lt(p, mine)), before(rest, mine))
+
+# A short list has a place for everybody with fewer than `room` before them.
+# Equals come in together or not at all, so the list may run over.
+def admitted(places: +List<Nat>, mine: Nat, room: Nat) -> Bool:
+  Nat.is_lt(before(places, mine), room)

@@ -3,6 +3,7 @@ import { MIN_GROUP_STATS_SIZE, privacySafeMathResult } from "../src/math/pipelin
 import { buildMatrix, inclusionThreshold } from "../src/math/matrix";
 import { chooseGroups, K_SMOOTHING_BUFFER, kmeans, selectK, silhouette } from "../src/math/kmeans";
 import { computeMath } from "../src/math/pipeline";
+import { shortList } from "../src/core/privacy";
 import { propTest, twoPropTest, Z_90 } from "../src/math/repness";
 import { hashSeed, mulberry32 } from "../src/math/rng";
 import type { VoteRow, VoteValue } from "../src/math/types";
@@ -230,6 +231,52 @@ describe("rng", () => {
   it("hashSeed 對相同字串穩定", () => {
     expect(hashSeed("abc")).toBe(hashSeed("abc"));
     expect(hashSeed("abc")).not.toBe(hashSeed("abd"));
+  });
+});
+
+describe("短名單與同分", () => {
+  const all = Array.from({ length: 20 }, (_, i) => i + 1);
+  const unanimous = [1, 5, 6, 9, 12, 13, 17, 18];
+  const split = all.filter((sid) => !unanimous.includes(sid));
+  const votes: VoteRow[] = Array.from({ length: 40 }, (_, i) =>
+    all.map((sid): VoteRow => ({ pid: `p${i}`, sid, value: unanimous.includes(sid) || i < 20 ? 1 : -1 })),
+  ).flat();
+  const run = (statementIds: number[]) =>
+    computeMath({ conversationId: "ties", votes, statementIds, computedAt: 0 }).publicResult;
+  const everyone = ({ agree, tied }: ReturnType<typeof run>["consensus"]) =>
+    [...agree, ...tied!.agree].map((c) => c.sid).sort((a, b) => a - b);
+
+  it("八則同分爭五席：輸入順序怎麼輪替，前五則加同分者都是同一批", () => {
+    for (let turn = 0; turn < unanimous.length; turn++) {
+      const { consensus } = run([...unanimous.slice(turn), ...unanimous.slice(0, turn), ...split]);
+      expect(consensus.agree).toHaveLength(5);
+      expect(consensus.tied!.agree).toHaveLength(3);
+      expect(everyone(consensus)).toEqual(unanimous);
+    }
+  });
+
+  it("各群代表性陳述的同分者同樣另列", () => {
+    for (const g of run(all).groups) {
+      expect(g.representative).toHaveLength(5);
+      expect([...g.representative, ...g.representativeTied!].map((r) => r.sid).sort((a, b) => a - b)).toEqual(split);
+    }
+  });
+
+  it("分數較低者不算同分，連乘順序造成的末位誤差仍算同分", () => {
+    const list = (...metrics: number[]) => metrics.map((metric) => ({ metric }));
+    expect(shortList(list(5, 4, 3, 2, 1, 1, 0.9), 5).tied).toEqual(list(1));
+    expect(shortList(list(1, 1), 5)).toEqual({ shown: list(1, 1), tied: [] });
+    expect(0.1 * 0.2 * 0.3).not.toBe(0.3 * 0.2 * 0.1);
+    expect(shortList(list(0.1 * 0.2 * 0.3, 0.3 * 0.2 * 0.1), 1).tied).toHaveLength(1);
+  });
+
+  it("有小群被抑制時，小群的同分者不外流，共識的同分者仍完整", () => {
+    const raw = run(all);
+    const secret = raw.groups[0]!.representative;
+    const tiny = { id: 2, label: "C", size: 1, center: [0, 0] as [number, number], representative: secret, representativeTied: secret, statementStats: [] };
+    const safe = privacySafeMathResult({ ...raw, groups: [...raw.groups, tiny] });
+    expect(safe.groups[2]!.representativeTied).toEqual([]);
+    expect(everyone(safe.consensus)).toEqual(unanimous);
   });
 });
 

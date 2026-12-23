@@ -102,6 +102,11 @@ export const STRINGS = {
     "Statements every group leans the same way on — what people share despite their differences.",
   ],
   "r.consensusEmpty": ["還沒有跨群共識的意見（或投票數還不夠）。", "No common ground yet (or not enough votes)."],
+  "r.tiedMore": ["另有 {n} 則同分", "{n} more with the same score"],
+  "r.tiedHint": [
+    "每份清單最多先列五則；同分時，較早提出的排在前面。",
+    "Each list starts with up to five. When scores tie, earlier statements come first.",
+  ],
   "r.bridgingSubtitle": ["橋接排序", "Bridging rank"],
   "r.bridgingHint": [
     "扣掉立場軸之後仍然被同意的陳述排在前面：同樣的同意率，被單一陣營撐起來的會往後掉。方法與 Community Notes、Agora 的 bridging-based ranking 同源。",

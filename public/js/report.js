@@ -22,6 +22,7 @@ let presentStage = "map";
 let presentTheme = "light";
 let tensionPage = 0;
 let spotlightSid = null;
+const openTies = new Set();
 let convTitleText = "";
 const PRESENT_STAGES = ["map", "tensions", "bridging", "summary", "all"];
 
@@ -806,23 +807,40 @@ function renderGroupPortraits(portraits) {
   container.append(grid);
 }
 
+/** 清單與其後的同分意見；展開狀態記在 openTies，定時更新重繪時不會收合。 */
+function shortListNodes(key, shown, tied, toLine) {
+  const nodes = shown.map(toLine).filter(Boolean);
+  const more = (tied || []).map(toLine).filter(Boolean);
+  if (more.length > 0) {
+    const details = el("details", { class: "tied-more" }, [
+      el("summary", { text: t("r.tiedMore", { n: formatNumber(more.length) }) }),
+      el("p", { class: "muted", text: t("r.tiedHint") }),
+      ...more,
+    ]);
+    details.open = openTies.has(key);
+    details.addEventListener("toggle", () => {
+      if (details.open) openTies.add(key);
+      else openTies.delete(key);
+    });
+    nodes.push(details);
+  }
+  return nodes;
+}
+
 function renderConsensus(result) {
   const container = document.getElementById("consensus-container");
   container.replaceChildren();
-  const entries = [
-    ...result.consensus.agree.map((c) => ({ ...c, tag: t("r.mostlyAgree"), cls: "agree" })),
-    ...result.consensus.disagree.map((c) => ({ ...c, tag: t("r.mostlyDisagree"), cls: "disagree" })),
-  ];
-  if (entries.length === 0) {
+  const { agree, disagree, tied } = result.consensus;
+  if (agree.length + disagree.length === 0) {
     container.append(el("p", { class: "muted", text: t("r.consensusEmpty") }));
     return;
   }
-  for (const c of entries) {
-    const line = statementLine(c.sid, [
-      el("span", { class: `tag ${c.cls}`, text: `${c.tag} ${percent(c.prob)}` }),
-    ]);
-    if (line) container.append(line);
-  }
+  const lineWith = (cls, tag) => (c) =>
+    statementLine(c.sid, [el("span", { class: `tag ${cls}`, text: `${tag} ${percent(c.prob)}` })]);
+  container.append(
+    ...shortListNodes("agree", agree, tied?.agree, lineWith("agree", t("r.mostlyAgree"))),
+    ...shortListNodes("disagree", disagree, tied?.disagree, lineWith("disagree", t("r.mostlyDisagree"))),
+  );
 }
 
 function renderBridging(result) {
@@ -988,16 +1006,16 @@ function renderGroups(result) {
     } else if (g.representative.length === 0) {
       card.append(el("p", { class: "muted", text: t("r.groupNone") }));
     }
-    for (const r of g.representative) {
+    const repLine = (r) => {
       const dirText = r.direction === "agree" ? t("r.agreeWord") : t("r.disagreeWord");
-      const line = statementLine(r.sid, [
+      return statementLine(r.sid, [
         el("span", {
           class: `tag ${r.direction}`,
           text: t("r.repLine", { p: Math.round(r.prob * 100), dir: dirText, x: r.repness.toFixed(1) }),
         }),
       ]);
-      if (line) card.append(line);
-    }
+    };
+    card.append(...shortListNodes(`group-${g.id}`, g.representative, g.representativeTied, repLine));
     container.append(card);
   }
 }

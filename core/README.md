@@ -7,7 +7,7 @@ Seven parts of the Worker are written in [Bend](https://github.com/bendlang/bend
 | `random` | the hash of a seed, the seeded generator | 4 |
 | `text` | CSV quoting, spreadsheet formulas, published times, the calendar | 45 |
 | `groups` | whether the map has groups, and how many | 34 |
-| `privacy` | which counts may be published, vote tallies, consensus evidence | 44 |
+| `privacy` | which counts may be published, vote tallies, consensus evidence, who makes a short list | 52 |
 | `evidence` | what the written report may cite, name and rank | 33 |
 | `diverse` | the lines of tension (DiverseBJR) | 54 |
 | `ledger` | neuron prices, the daily ceiling, prompt sizes | 26 |

@@ -587,3 +587,188 @@ def L.a_settled_stance_is_kept(k, s, rest, firm):
 
 def L.the_recount_stays_within_the_participants(participants, ss):
   min_le(participants, Nat.max(K.fresh(ss), K.widest(ss)))
+
+# ---------------------------------------------------------------------------
+
+law add_assoc:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.add(a, Nat.add(b, c)) == Nat.add(Nat.add(a, b), c) : Nat}
+def add_assoc(a, b, c):
+  match a:
+    case 0n:
+      {==}
+    case 1n+p:
+      %add_assoc(p, b, c) : {1n+Nat.add(p, Nat.add(b, c)) == 1n+_ : Nat}
+      {==}
+
+law and_left:
+  for +a: Bool
+  for -b: Bool
+  for h: {Bool.and(a, b) == True{} : Bool}
+  {a == True{} : Bool}
+def and_left(a, b, h):
+  match a:
+    case True{}:
+      {==}
+    case False{}:
+      h
+
+law add_comm:
+  for +a: Nat
+  for +b: Nat
+  {Nat.add(a, b) == Nat.add(b, a) : Nat}
+def add_comm(a, b):
+  match a:
+    case 0n:
+      Equal.sym(Nat, Nat.add(b, 0n), b, add_zero(b))
+    case 1n+p:
+      %Equal.sym(Nat, Nat.add(b, 1n+p), 1n+Nat.add(b, p), add_succ(b, p)) : {1n+Nat.add(p, b) == _ : Nat}
+      %add_comm(p, b) : {1n+Nat.add(p, b) == 1n+_ : Nat}
+      {==}
+
+law add_swap:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.add(a, Nat.add(b, c)) == Nat.add(b, Nat.add(a, c)) : Nat}
+def add_swap(a, b, c):
+  %Equal.sym(Nat, Nat.add(b, Nat.add(a, c)), Nat.add(Nat.add(b, a), c), add_assoc(b, a, c)) : {Nat.add(a, Nat.add(b, c)) == _ : Nat}
+  %add_comm(a, b) : {Nat.add(a, Nat.add(b, c)) == Nat.add(_, c) : Nat}
+  add_assoc(a, b, c)
+
+law not_before_itself:
+  for +m: Nat
+  {False{} == Nat.is_lt(m, m) : Bool}
+def not_before_itself(m):
+  match m:
+    case 0n:
+      {==}
+    case 1n+p:
+      not_before_itself(p)
+
+law lt_wider:
+  for +x: Nat
+  for +y: Nat
+  for h: {Nat.is_lt(x, y) == True{} : Bool}
+  {Nat.is_lt(x, 1n+y) == True{} : Bool}
+def lt_wider(x, y, h):
+  match x:
+    case 0n:
+      {==}
+    case 1n+p:
+      match y:
+        case 0n:
+          clash(Bool, Nat.is_lt(1n+p, 1n), True{}, h)
+        case 1n+q:
+          lt_wider(p, q, h)
+
+law one_step:
+  for +b: Bool
+  for +x: Nat
+  for +y: Nat
+  for h: {Nat.is_lt(x, y) == True{} : Bool}
+  {Nat.is_lt(Nat.add(K.unit(b), x), 1n+y) == True{} : Bool}
+def one_step(b, x, y, h):
+  match b:
+    case True{}:
+      h
+    case False{}:
+      lt_wider(x, y, h)
+
+law lt_shrink:
+  for +a: Nat
+  for +b: Nat
+  for +room: Nat
+  for h: {Nat.is_lt(a, room) == False{} : Bool}
+  {Nat.is_lt(Nat.add(a, b), room) == False{} : Bool}
+def lt_shrink(a, b, room, h):
+  match a:
+    case 0n:
+      match room:
+        case 0n:
+          Equal.sym(Bool, False{}, Nat.is_lt(b, 0n), no_lt_zero(b))
+        case 1n+r:
+          clash(Bool, Nat.is_lt(b, 1n+r), False{}, Equal.sym(Bool, True{}, False{}, h))
+    case 1n+p:
+      match room:
+        case 0n:
+          {==}
+        case 1n+r:
+          lt_shrink(p, b, r, h)
+
+law before_queue:
+  for +xs: +List<Nat>
+  for +ys: +List<Nat>
+  for +mine: Nat
+  {K.before(L.queue(xs, ys), mine) == Nat.add(K.before(xs, mine), K.before(ys, mine)) : Nat}
+def before_queue(xs, ys, mine):
+  match xs:
+    case Nil{}:
+      {==}
+    case Con{p, rest}:
+      %add_assoc(K.unit(Nat.is_lt(p, mine)), K.before(rest, mine), K.before(ys, mine)) : {Nat.add(K.unit(Nat.is_lt(p, mine)), K.before(L.queue(rest, ys), mine)) == _ : Nat}
+      %before_queue(rest, ys, mine) : {Nat.add(K.unit(Nat.is_lt(p, mine)), K.before(L.queue(rest, ys), mine)) == Nat.add(K.unit(Nat.is_lt(p, mine)), _) : Nat}
+      {==}
+
+law before_fits:
+  for +places: +List<Nat>
+  for +mine: Nat
+  {Nat.is_lt(K.before(places, mine), 1n+List.length(&2, Nat, places)) == True{} : Bool}
+def before_fits(places, mine):
+  match places:
+    case Nil{}:
+      {==}
+    case Con{p, rest}:
+      one_step(Nat.is_lt(p, mine), K.before(rest, mine), 1n+List.length(&2, Nat, rest), before_fits(rest, mine))
+
+law all_are_counted:
+  for +places: +List<Nat>
+  for +mine: Nat
+  for +better: {L.all_before(places, mine) == True{} : Bool}
+  {List.length(&2, Nat, places) == K.before(places, mine) : Nat}
+def all_are_counted(places, mine, better):
+  match places:
+    case Nil{}:
+      {==}
+    case Con{p, rest}:
+      %Equal.sym(Bool, Nat.is_lt(p, mine), True{}, and_left(Nat.is_lt(p, mine), L.all_before(rest, mine), better)) : {1n+List.length(&2, Nat, rest) == Nat.add(K.unit(_), K.before(rest, mine)) : Nat}
+      %all_are_counted(rest, mine, and_right(Nat.is_lt(p, mine), L.all_before(rest, mine), better)) : {1n+List.length(&2, Nat, rest) == 1n+_ : Nat}
+      {==}
+
+def L.rotating_the_queue_changes_nothing(front, back, mine, room):
+  %Equal.sym(Nat, K.before(L.queue(front, back), mine), Nat.add(K.before(front, mine), K.before(back, mine)), before_queue(front, back, mine)) : {Nat.is_lt(_, room) == K.admitted(L.queue(back, front), mine, room) : Bool}
+  %Equal.sym(Nat, K.before(L.queue(back, front), mine), Nat.add(K.before(back, mine), K.before(front, mine)), before_queue(back, front, mine)) : {Nat.is_lt(Nat.add(K.before(front, mine), K.before(back, mine)), room) == Nat.is_lt(_, room) : Bool}
+  %add_comm(K.before(front, mine), K.before(back, mine)) : {Nat.is_lt(Nat.add(K.before(front, mine), K.before(back, mine)), room) == Nat.is_lt(_, room) : Bool}
+  {==}
+
+def L.swapping_neighbours_changes_nothing(x, y, rest, mine, room):
+  %add_swap(K.unit(Nat.is_lt(x, mine)), K.unit(Nat.is_lt(y, mine)), K.before(rest, mine)) : {K.admitted(x <> y <> rest, mine, room) == Nat.is_lt(_, room) : Bool}
+  {==}
+
+def L.with_room_for_all_nobody_is_left_out(front, back, mine):
+  match front:
+    case Nil{}:
+      %not_before_itself(mine) : {Nat.is_lt(Nat.add(K.unit(_), K.before(back, mine)), 1n+List.length(&2, Nat, back)) == True{} : Bool}
+      before_fits(back, mine)
+    case Con{p, rest}:
+      one_step(Nat.is_lt(p, mine), K.before(L.queue(rest, mine <> back), mine), 1n+Nat.add(List.length(&2, Nat, rest), List.length(&2, Nat, back)), L.with_room_for_all_nobody_is_left_out(rest, back, mine))
+
+def L.only_better_scores_count(places, other, mine, room, no_better):
+  %Equal.sym(Bool, Nat.is_lt(other, mine), False{}, no_better) : {Nat.is_lt(Nat.add(K.unit(_), K.before(places, mine)), room) == K.admitted(places, mine, room) : Bool}
+  {==}
+
+def L.a_full_list_of_better_scores_is_closed(places, mine, better):
+  %all_are_counted(places, mine, better) : {Nat.is_lt(_, List.length(&2, Nat, places)) == False{} : Bool}
+  Equal.sym(Bool, False{}, Nat.is_lt(List.length(&2, Nat, places), List.length(&2, Nat, places)), not_before_itself(List.length(&2, Nat, places)))
+
+def L.more_people_never_open_a_place(places, more, mine, room, closed):
+  %Equal.sym(Nat, K.before(L.queue(places, more), mine), Nat.add(K.before(places, mine), K.before(more, mine)), before_queue(places, more, mine)) : {Nat.is_lt(_, room) == False{} : Bool}
+  lt_shrink(K.before(places, mine), K.before(more, mine), room, closed)
+
+def L.eight_equals_share_five_places():
+  {==}
+
+def L.the_fifth_place_is_the_limit():
+  {==}

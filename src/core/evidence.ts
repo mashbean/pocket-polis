@@ -1,5 +1,5 @@
 import { MIN_GROUP_STATS_SIZE } from "../math/pipeline";
-import type { GroupResult, MathResult, StatementStat } from "../math/types";
+import type { GroupResult, MathResult, RepresentativeStatement, StatementStat } from "../math/types";
 import type { EvidenceBuckets } from "../sensemaking";
 import K, { type Cell, type Entry, type Rate } from "./evidence.generated.mjs";
 import { type BendList, type BendMaybe, itemsOf, listOf, nat } from "./host";
@@ -24,7 +24,12 @@ function column(rows: Rows, groups: readonly { readonly id: number }[], sid: num
 
 function side(rows: Rows, sid: number, g: GroupResult) {
   return K.side(MIN_GROUP_STATS_SIZE, nat(g.size), cell(rows.get(g.id)?.get(sid)),
-    Array.isArray(g.representative) && g.representative.some((r) => r.sid === sid));
+    [g.representative, g.representativeTied].some((list) => Array.isArray(list) && list.some((r) => r.sid === sid)));
+}
+
+/** A group's representative statements, together with those that score the same as the last one shown. */
+export function representativesOf(g: GroupResult): RepresentativeStatement[] {
+  return [...g.representative, ...(g.representativeTied ?? [])];
 }
 
 function reports(g: GroupResult): boolean {
@@ -78,7 +83,8 @@ export function computeEvidenceBuckets(mathResult: MathResult, statementIds: num
     for (const direction of ["agree", "disagree"] as const) {
       const agree = direction === "agree";
       const pool = agree ? consensusAgreeSids : consensusDisagreeSids;
-      for (const { sid, minGroupProb: p } of mathResult.consensus[direction]) {
+      const { [direction]: shown, tied } = mathResult.consensus;
+      for (const { sid, minGroupProb: p } of [...shown, ...(tied?.[direction] ?? [])]) {
         if (typeof p === "number") consensusMinProbMap.set(sid, p);
         const floor = typeof p === "number" ? nat(p * 100) : 0;
         // Bound the generated non-tail recursion even for imported snapshots.
@@ -92,7 +98,7 @@ export function computeEvidenceBuckets(mathResult: MathResult, statementIds: num
       }
     }
   }
-  const representatives = new Set(groups.flatMap((g) => g.representative.map((r) => r.sid)));
+  const representatives = new Set(groups.flatMap((g) => representativesOf(g).map((r) => r.sid)));
   for (const sid of new Set([...representatives, ...statementIds])) {
     if (K.candidate(representatives.has(sid), K.across(column(groupStatsMap, groups, sid)))) {
       eligibleTensionSids.add(sid);
@@ -132,7 +138,7 @@ export function rankConsensusSids(
     const score = K.strength(listOf(cells), floor, unit, false);
     return { $: "Item", sid: encode(sid), score };
   });
-  // The pipeline sends two top-five lists. Keep arbitrary iterables off
+  // The pipeline sends two short lists with their ties. Keep long pools off
   // the recursive JS stack while using the same comparison.
   if (entries.length > 128) {
     return entries.sort((a, b) => a.sid === b.sid ? 0 : K.first(true, a, b) ? -1 : 1).map((x) => decode(x.sid));
@@ -170,7 +176,7 @@ export function pickDeterministicTensionPair(
 export function promptOrder(buckets: EvidenceBuckets, groups: readonly GroupResult[]): number[] {
   const reps = new Map<number, number>();
   for (const g of groups) {
-    for (const r of g.representative) reps.set(r.sid, Math.max(reps.get(r.sid) ?? 0, r.repness));
+    for (const r of representativesOf(g)) reps.set(r.sid, Math.max(reps.get(r.sid) ?? 0, r.repness));
   }
   const scores = [...buckets.eligibleTensionSids].map((sid) => ({
     sid, gap: K.across(column(buckets.groupStatsMap, groups, sid)),

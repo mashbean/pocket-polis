@@ -75,7 +75,7 @@ npx --yes github:mashbean/pocket-polis install-skill
 
 ## 已驗證核心
 
-Worker 有七個部分以 [Bend](https://github.com/bendlang/bend) 寫成，附 240 條定律，由證明檢查器確認對所有輸入都成立：地圖該不該分組、分成幾組，哪些統計可以公開、報告可以引用什麼、張力光譜如何挑選、匯出如何加引號、AI 可以花多少額度，以及決定性的亂數。Worker 執行的是 Bend 輸出的 JavaScript，所以執行或部署都不需要安裝 Bend。修改核心的方法與定律沒有涵蓋的範圍見 [core/README.md](core/README.md)。
+Worker 有七個部分以 [Bend](https://github.com/bendlang/bend) 寫成，附 248 條定律，由證明檢查器確認對所有輸入都成立：地圖該不該分組、分成幾組，哪些統計可以公開、誰和短名單的最後一則同分、報告可以引用什麼、張力光譜如何挑選、匯出如何加引號、AI 可以花多少額度，以及決定性的亂數。Worker 執行的是 Bend 輸出的 JavaScript，所以執行或部署都不需要安裝 Bend。修改核心的方法與定律沒有涵蓋的範圍見 [core/README.md](core/README.md)。
 
 ## 授權與命名
 

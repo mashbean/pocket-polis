@@ -55,5 +55,6 @@ declare const kernel: {
   readonly reporting: (k: number, cells: BendList<Cell>) => number;
   readonly corroborated: (k: number, cells: BendList<Cell>) => boolean;
   readonly tensions: (k: number, people: number, participants: number, stances: BendList<Stance>) => Tensions;
+  readonly admitted: (places: BendList<number>, mine: number, room: number) => boolean;
 };
 export default kernel;

@@ -377,3 +377,78 @@ law the_recount_stays_within_the_participants:
   for +participants: Nat
   for +ss: +List<K.Stance>
   {Nat.is_le(K.covered_by(participants, ss), participants) == True{} : Bool}
+
+# ---------------------------------------------------------------------------
+
+def queue(front: +List<Nat>, back: +List<Nat>) -> +List<Nat>:
+  match front:
+    case Nil{}:
+      back
+    case Con{p, rest}:
+      p <> queue(rest, back)
+
+def all_before(places: +List<Nat>, +mine: Nat) -> Bool:
+  match places:
+    case Nil{}:
+      True{}
+    case Con{p, rest}:
+      Bool.and(Nat.is_lt(p, mine), all_before(rest, mine))
+
+# Cutting the queue anywhere and swapping the two parts changes nobody's answer.
+law rotating_the_queue_changes_nothing:
+  for +front: +List<Nat>
+  for +back: +List<Nat>
+  for +mine: Nat
+  for +room: Nat
+  {K.admitted(queue(front, back), mine, room) == K.admitted(queue(back, front), mine, room) : Bool}
+
+# Nor does it matter which of two neighbours came first. With the law above
+# this covers every order.
+law swapping_neighbours_changes_nothing:
+  for +x: Nat
+  for +y: Nat
+  for +rest: +List<Nat>
+  for +mine: Nat
+  for +room: Nat
+  {K.admitted(x <> y <> rest, mine, room) == K.admitted(y <> x <> rest, mine, room) : Bool}
+
+# When there is room for the whole queue, nobody in it is left out.
+law with_room_for_all_nobody_is_left_out:
+  for +front: +List<Nat>
+  for +back: +List<Nat>
+  for +mine: Nat
+  {K.admitted(queue(front, mine <> back), mine, 1n+Nat.add(List.length(&2, Nat, front), List.length(&2, Nat, back))) == True{} : Bool}
+
+# Somebody with an equal or lower score takes no room away.
+law only_better_scores_count:
+  for +places: +List<Nat>
+  for +other: Nat
+  for +mine: Nat
+  for +room: Nat
+  for +no_better: {Nat.is_lt(other, mine) == False{} : Bool}
+  {K.admitted(other <> places, mine, room) == K.admitted(places, mine, room) : Bool}
+
+# A list that is full of better scores is closed.
+law a_full_list_of_better_scores_is_closed:
+  for +places: +List<Nat>
+  for +mine: Nat
+  for +better: {all_before(places, mine) == True{} : Bool}
+  {K.admitted(places, mine, List.length(&2, Nat, places)) == False{} : Bool}
+
+# Once closed it stays closed, whoever else is in the queue. The Worker may
+# therefore ask about the first few alone.
+law more_people_never_open_a_place:
+  for +places: +List<Nat>
+  for +more: +List<Nat>
+  for +mine: Nat
+  for +room: Nat
+  for +closed: {K.admitted(places, mine, room) == False{} : Bool}
+  {K.admitted(queue(places, more), mine, room) == False{} : Bool}
+
+# Eight equals and five places: each of the eight is in.
+law eight_equals_share_five_places:
+  {K.admitted([0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n], 0n, 5n) == True{} : Bool}
+
+# A tie with the fifth is in, one step below the fifth is out.
+law the_fifth_place_is_the_limit:
+  {Bool.and(K.admitted([0n, 1n, 2n, 3n, 4n], 4n, 5n), Bool.not(K.admitted([0n, 1n, 2n, 3n, 4n], 5n, 5n))) == True{} : Bool}

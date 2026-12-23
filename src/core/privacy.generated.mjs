@@ -461,6 +461,31 @@ function $tensions(_k_0, _people_0, _participants_0, _ss_0) {
   return $gate($$Bool_and($$reaches(_k_0, _people_0), $$all_thick(_k_0, _ss_0)), _k_0, _participants_0, _ss_0);
 }
 
+function $unit(_b_0) {
+  if (_b_0) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+
+function $before(_places_0, _mine_0) {
+  if (_places_0.$ === "Nil") {
+    return 0;
+  } else {
+    const _p_0 = _places_0["head"];
+    const _rest_0 = _places_0["tail"];
+    const _x_0 = $$unit((_p_0 < _mine_0));
+    const _x_1 = $$before(_rest_0, _mine_0);
+    return nat_chk(_x_0 + _x_1);
+  }
+}
+
+function $admitted(_places_0, _mine_0, _room_0) {
+  const _x_0 = $$before(_places_0, _mine_0);
+  return (_x_0 < _room_0);
+}
+
 function $Nat_div(_a_0, _b_0) {
   return $Nat_div_go(nat_divmod(_a_0, _b_0));
 }
@@ -560,7 +585,9 @@ const $$stays = $stays;
 const $$kept = $kept;
 const $$fresh = $fresh;
 const $$widest = $widest;
-const $$covered_by = $covered_by;export default {
+const $$covered_by = $covered_by;
+const $$unit = $unit;
+const $$before = $before;export default {
   "cast": run_lib((a0,a1) => run_loop($cast(a0,a1)), 2),
   "count": run_lib((a0,a1) => run_loop($count(a0,a1)), 2),
   "seen": run_lib((a0) => run_loop($seen(a0)), 1),
@@ -598,4 +625,7 @@ const $$covered_by = $covered_by;export default {
   "trim": run_lib((a0,a1,a2) => run_loop($trim(nat_in(a0),nat_in(a1),a2)), 3),
   "gate": run_lib((a0,a1,a2,a3) => run_loop($gate(a0,nat_in(a1),nat_in(a2),a3)), 4),
   "tensions": run_lib((a0,a1,a2,a3) => run_loop($tensions(nat_in(a0),nat_in(a1),nat_in(a2),a3)), 4),
+  "unit": run_lib((a0) => run_loop($unit(a0)), 1),
+  "before": run_lib((a0,a1) => run_loop($before(a0,nat_in(a1))), 2),
+  "admitted": run_lib((a0,a1,a2) => run_loop($admitted(a0,nat_in(a1),nat_in(a2))), 3),
 };
