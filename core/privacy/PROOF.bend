@@ -698,30 +698,21 @@ def lt_shrink(a, b, room, h):
         case 1n+r:
           lt_shrink(p, b, r, h)
 
-law before_queue:
-  for +xs: +List<Nat>
-  for +ys: +List<Nat>
-  for +mine: Nat
-  {K.before(L.queue(xs, ys), mine) == Nat.add(K.before(xs, mine), K.before(ys, mine)) : Nat}
-def before_queue(xs, ys, mine):
+def L.a_queue_counts_both_parts(xs, ys, mine):
   match xs:
     case Nil{}:
       {==}
     case Con{p, rest}:
       %add_assoc(K.unit(Nat.is_lt(p, mine)), K.before(rest, mine), K.before(ys, mine)) : {Nat.add(K.unit(Nat.is_lt(p, mine)), K.before(L.queue(rest, ys), mine)) == _ : Nat}
-      %before_queue(rest, ys, mine) : {Nat.add(K.unit(Nat.is_lt(p, mine)), K.before(L.queue(rest, ys), mine)) == Nat.add(K.unit(Nat.is_lt(p, mine)), _) : Nat}
+      %L.a_queue_counts_both_parts(rest, ys, mine) : {Nat.add(K.unit(Nat.is_lt(p, mine)), K.before(L.queue(rest, ys), mine)) == Nat.add(K.unit(Nat.is_lt(p, mine)), _) : Nat}
       {==}
 
-law before_fits:
-  for +places: +List<Nat>
-  for +mine: Nat
-  {Nat.is_lt(K.before(places, mine), 1n+List.length(&2, Nat, places)) == True{} : Bool}
-def before_fits(places, mine):
+def L.no_more_stand_before_than_there_are(places, mine):
   match places:
     case Nil{}:
       {==}
     case Con{p, rest}:
-      one_step(Nat.is_lt(p, mine), K.before(rest, mine), 1n+List.length(&2, Nat, rest), before_fits(rest, mine))
+      one_step(Nat.is_lt(p, mine), K.before(rest, mine), 1n+List.length(&2, Nat, rest), L.no_more_stand_before_than_there_are(rest, mine))
 
 law all_are_counted:
   for +places: +List<Nat>
@@ -738,8 +729,8 @@ def all_are_counted(places, mine, better):
       {==}
 
 def L.rotating_the_queue_changes_nothing(front, back, mine, room):
-  %Equal.sym(Nat, K.before(L.queue(front, back), mine), Nat.add(K.before(front, mine), K.before(back, mine)), before_queue(front, back, mine)) : {Nat.is_lt(_, room) == K.admitted(L.queue(back, front), mine, room) : Bool}
-  %Equal.sym(Nat, K.before(L.queue(back, front), mine), Nat.add(K.before(back, mine), K.before(front, mine)), before_queue(back, front, mine)) : {Nat.is_lt(Nat.add(K.before(front, mine), K.before(back, mine)), room) == Nat.is_lt(_, room) : Bool}
+  %Equal.sym(Nat, K.before(L.queue(front, back), mine), Nat.add(K.before(front, mine), K.before(back, mine)), L.a_queue_counts_both_parts(front, back, mine)) : {Nat.is_lt(_, room) == K.admitted(L.queue(back, front), mine, room) : Bool}
+  %Equal.sym(Nat, K.before(L.queue(back, front), mine), Nat.add(K.before(back, mine), K.before(front, mine)), L.a_queue_counts_both_parts(back, front, mine)) : {Nat.is_lt(Nat.add(K.before(front, mine), K.before(back, mine)), room) == Nat.is_lt(_, room) : Bool}
   %add_comm(K.before(front, mine), K.before(back, mine)) : {Nat.is_lt(Nat.add(K.before(front, mine), K.before(back, mine)), room) == Nat.is_lt(_, room) : Bool}
   {==}
 
@@ -751,7 +742,7 @@ def L.with_room_for_all_nobody_is_left_out(front, back, mine):
   match front:
     case Nil{}:
       %not_before_itself(mine) : {Nat.is_lt(Nat.add(K.unit(_), K.before(back, mine)), 1n+List.length(&2, Nat, back)) == True{} : Bool}
-      before_fits(back, mine)
+      L.no_more_stand_before_than_there_are(back, mine)
     case Con{p, rest}:
       one_step(Nat.is_lt(p, mine), K.before(L.queue(rest, mine <> back), mine), 1n+Nat.add(List.length(&2, Nat, rest), List.length(&2, Nat, back)), L.with_room_for_all_nobody_is_left_out(rest, back, mine))
 
@@ -764,7 +755,7 @@ def L.a_full_list_of_better_scores_is_closed(places, mine, better):
   Equal.sym(Bool, False{}, Nat.is_lt(List.length(&2, Nat, places), List.length(&2, Nat, places)), not_before_itself(List.length(&2, Nat, places)))
 
 def L.more_people_never_open_a_place(places, more, mine, room, closed):
-  %Equal.sym(Nat, K.before(L.queue(places, more), mine), Nat.add(K.before(places, mine), K.before(more, mine)), before_queue(places, more, mine)) : {Nat.is_lt(_, room) == False{} : Bool}
+  %Equal.sym(Nat, K.before(L.queue(places, more), mine), Nat.add(K.before(places, mine), K.before(more, mine)), L.a_queue_counts_both_parts(places, more, mine)) : {Nat.is_lt(_, room) == False{} : Bool}
   lt_shrink(K.before(places, mine), K.before(more, mine), room, closed)
 
 def L.eight_equals_share_five_places():

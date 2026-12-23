@@ -394,6 +394,14 @@ def all_before(places: +List<Nat>, +mine: Nat) -> Bool:
     case Con{p, rest}:
       Bool.and(Nat.is_lt(p, mine), all_before(rest, mine))
 
+# Whoever stands before somebody in one part of the queue does so in the whole.
+# Rattle proves the next law by way of this one.
+law a_queue_counts_both_parts:
+  for +front: +List<Nat>
+  for +back: +List<Nat>
+  for +mine: Nat
+  {K.before(queue(front, back), mine) == Nat.add(K.before(front, mine), K.before(back, mine)) : Nat}
+
 # Cutting the queue anywhere and swapping the two parts changes nobody's answer.
 law rotating_the_queue_changes_nothing:
   for +front: +List<Nat>
@@ -411,6 +419,13 @@ law swapping_neighbours_changes_nothing:
   for +mine: Nat
   for +room: Nat
   {K.admitted(x <> y <> rest, mine, room) == K.admitted(y <> x <> rest, mine, room) : Bool}
+
+# At most everybody in the queue stands before somebody. Rattle proves the next
+# law by way of this one.
+law no_more_stand_before_than_there_are:
+  for +places: +List<Nat>
+  for +mine: Nat
+  {Nat.is_lt(K.before(places, mine), 1n+List.length(&2, Nat, places)) == True{} : Bool}
 
 # When there is room for the whole queue, nobody in it is left out.
 law with_room_for_all_nobody_is_left_out:

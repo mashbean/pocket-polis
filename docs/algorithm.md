@@ -42,7 +42,7 @@
 - 入選門檻另要求該陳述至少被 `max(3, ceil(0.1n))` 名已分群參與者看過（`n` 為已分群參與者數），未達者不列入共識清單。
 - 另要求全體單比例檢定 `probTest > 1.2816`。同意與不同意各取前 5。
 - 同分：陳述依編號送入並穩定排序，同分時編號較小（較早提出）者在前。排在前 5 之後、但與第 5 則同分的陳述另列於 `consensus.tied`（各群代表性陳述則為 `representativeTied`），報告頁以「另有 N 則同分」展開列出，也一併進入 AI 與確定性綜整的證據池。
-- 誰算同分由 `core/privacy` 的 `admitted` 判定：分數更高的陳述不到 5 則，就算入選，與輸入順序無關（定律見 `core/privacy/LAWS.bend` 的 `rotating_the_queue_changes_nothing` 等八條）。有小群被抑制時，改依重算後公開的 metric 判定。
+- 誰算同分由 `core/privacy` 的 `admitted` 判定：分數更高的陳述不到 5 則，就算入選，與輸入順序無關（定律見 `core/privacy/LAWS.bend` 的 `rotating_the_queue_changes_nothing` 等十條）。有小群被抑制時，改依重算後公開的 metric 判定。
 
 ### 5b. 橋接排序（`bridging.ts`）
 
