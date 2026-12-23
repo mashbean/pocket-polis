@@ -36,6 +36,8 @@ export interface GroupResult {
   size: number;
   center: [number, number];
   representative: RepresentativeStatement[];
+  /** 排在 representative 之後、但與最後一則同分的陳述；舊版快取為 undefined */
+  representativeTied?: RepresentativeStatement[];
   /**
    * 該群在各陳述上的投票統計（納入分群之參與者）。
    * 公開版只含通過 k-匿名規則的格子（群 >= k、格 seen >= k、餘數 0 或 >= k），見 pipeline.privacySafeMathResult。
@@ -130,7 +132,12 @@ export interface MathResult {
   silhouette: number | null;
   points: OpinionPoint[];
   groups: GroupResult[];
-  consensus: { agree: ConsensusStatement[]; disagree: ConsensusStatement[] };
+  consensus: {
+    agree: ConsensusStatement[];
+    disagree: ConsensusStatement[];
+    /** 排在各方向前五則之後、但與第五則同分的陳述；舊版快取為 undefined */
+    tied?: { agree: ConsensusStatement[]; disagree: ConsensusStatement[] };
+  };
   statementStats: StatementStat[];
   /** 橋接排序（Community Notes／Agora 式），只有陳述層級的彙整；納入分群者不足 4 人時為 null */
   bridging?: BridgingResult | null;

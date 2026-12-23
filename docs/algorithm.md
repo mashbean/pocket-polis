@@ -23,6 +23,7 @@
 - 群數 k 從 2 到 5 逐一嘗試。僅保留 silhouette ≥ 0.5 且每群至少 2 人的候選，再依 silhouette 與前次群數選定 k。
 - k-means：k-means++ 初始化、加權 Lloyd 迭代、空群修補、4 次重啟取 inertia 最低。
 - 入圖人數不足 4 人、所有點重合、無合格候選，或選定分群解釋的原始投票變異不足三分之二時，入圖者以單群（k=1）呈現。單群不代表全體一致。
+- 分不分群、分成幾群，由 `core/groups` 決定，附有已證明的定律（見 [core/README.md](../core/README.md)）。k-means 與 silhouette 的量測仍在 `kmeans.ts`。
 
 ### 4. 代表性陳述（`repness.ts`）
 
@@ -33,13 +34,15 @@
 - `repness = prob / prob_out`（群內機率 ÷ 群外機率，各含 pseudocount）
 - `repnessTest`：雙比例 z 檢定（pooled 比例、+1 pseudocount）
 - 入選門檻：`probTest > 1.2816`（90% 信賴，官方同值）且 `repnessTest > 1.2816` 且 `repness > 1`
-- 排序 metric：`prob × probTest × repness × repnessTest`，每群取前 5；同一陳述兩方向皆入選時取 metric 高者；全滅時退取 metric 最高的一句（每群至少一句）。
+- 排序 metric：`prob × probTest × repness × repnessTest`，每群取前 5（同分處理見第 5 節）；同一陳述兩方向皆入選時取 metric 高者；全滅時退取 metric 最高的一句（每群至少一句，不另列同分）。
 
 ### 5. 跨群共識（`repness.ts`）
 
 - Group-aware consensus：對每陳述、每方向，metric ＝ **各群** `(succ_g+1)/(seen_g+2)` 的**乘積**——任何一群不買單，分數就垮。
 - 入選門檻另要求該陳述至少被 `max(3, ceil(0.1n))` 名已分群參與者看過（`n` 為已分群參與者數），未達者不列入共識清單。
 - 另要求全體單比例檢定 `probTest > 1.2816`。同意與不同意各取前 5。
+- 同分：陳述依編號送入並穩定排序，同分時編號較小（較早提出）者在前。排在前 5 之後、但與第 5 則同分的陳述另列於 `consensus.tied`（各群代表性陳述則為 `representativeTied`），報告頁以「另有 N 則同分」展開列出，也一併進入 AI 與確定性綜整的證據池。
+- 誰算同分由 `core/privacy` 的 `admitted` 判定：分數更高的陳述不到 5 則，就算入選，與輸入順序無關（定律見 `core/privacy/LAWS.bend` 的 `rotating_the_queue_changes_nothing` 等十條）。有小群被抑制時，改依重算後公開的 metric 判定。
 
 ### 5b. 橋接排序（`bridging.ts`）
 

@@ -1,5 +1,11 @@
 import type { MathResult, StatementStat } from "./math/types";
-import { MIN_GROUP_STATS_SIZE } from "./math/pipeline";
+import K from "./core/evidence.generated.mjs";
+import {
+  computeEvidenceBuckets, distinguishesPair, evidenceRows, fabricated, pairAgreeRateGap,
+  pickDeterministicTensionPair, promptOrder, rankConsensusSids, reportableGroups,
+  representativesOf,
+} from "./core/evidence";
+import { nat } from "./core/host";
 import {
   CATEGORIZE_BATCH_SIZE,
   CATEGORIZE_BATCH_PROMPT_MAX_BYTES,
@@ -155,10 +161,10 @@ export interface GenerateSensemakingInput {
   now: number;
 }
 
-const MIN_PARTICIPANTS_FOR_SYNTHESIS = 4;
+const MIN_PARTICIPANTS_FOR_SYNTHESIS = K.participants();
+const REPORT_LIMITS = K.limits();
 /** 兩群同意率極差達此值才算對這一對群體的分歧證據 */
-export const TENSION_AGREE_RATE_GAP = 0.35;
-const MIN_STATEMENTS_FOR_SYNTHESIS = 3;
+export const TENSION_AGREE_RATE_GAP = K.points() / 100;
 
 /**
  * 依據討論標題、說明與陳述文字，確定性推論來源語系（繁中或英文）。
@@ -172,7 +178,7 @@ export function inferSourceLanguage(
   const combined = [title, description, ...statements.map((s) => s.text)].join(" ");
   const cjkMatches = combined.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g);
   const cjkCount = cjkMatches ? cjkMatches.length : 0;
-  return cjkCount >= 3 ? "zh" : "en";
+  return K.chinese(cjkCount) ? "zh" : "en";
 }
 
 // ---- 候選證據池（確定性過濾，嚴格群體感知） ----
@@ -189,173 +195,10 @@ export interface EvidenceBuckets {
   reportableGroupIds: Set<number>;
 }
 
-/** 可報告的群（k-匿名下限以上）。小群只在地圖上以位置與人數出現。 */
-export function reportableGroups(mathResult: MathResult): MathResult["groups"] {
-  return mathResult.groups.filter((g) => g.size >= MIN_GROUP_STATS_SIZE);
-}
-
-/** 兩群對同一陳述的同意率極差；任一群無觀測即 null */
-export function pairAgreeRateGap(
-  groupStatsMap: Map<number, Map<number, StatementStat>>,
-  sid: number,
-  aId: number,
-  bId: number,
-): number | null {
-  const a = groupStatsMap.get(aId)?.get(sid);
-  const b = groupStatsMap.get(bId)?.get(sid);
-  if (!a || !b || a.seen === 0 || b.seen === 0) return null;
-  return Math.abs(a.agrees / a.seen - b.agrees / b.seen);
-}
-
-/**
- * 某陳述是否真的區分「這一對」群體（張力引用的唯一合法依據）：
- * 兩群皆有觀測，且同意率極差 >= TENSION_AGREE_RATE_GAP；
- * 或恰好只有兩個可報告群時，該陳述是其中一群的代表性陳述（此時 out-group 就是另一群）。
- * 三群以上時，A 的代表性陳述可能只是 A 與 C 不同、A 與 B 其實一致，因此不足以指名 A/B。
- */
-export function distinguishesPair(
-  groupStatsMap: Map<number, Map<number, StatementStat>>,
-  reportableCount: number,
-  sid: number,
-  a: MathResult["groups"][number],
-  b: MathResult["groups"][number],
-): boolean {
-  const gap = pairAgreeRateGap(groupStatsMap, sid, a.id, b.id);
-  if (gap === null) return false;
-  if (gap >= TENSION_AGREE_RATE_GAP) return true;
-  return (
-    reportableCount === 2 &&
-    (a.representative.some((r) => r.sid === sid) || b.representative.some((r) => r.sid === sid))
-  );
-}
-
-export function computeEvidenceBuckets(
-  mathResult: MathResult,
-  statementIds: number[],
-): EvidenceBuckets {
-  const statementStatsMap = new Map<number, StatementStat>(
-    mathResult.statementStats.map((s) => [s.sid, s]),
-  );
-
-  // 低於 MIN_GROUP_STATS_SIZE 的群一律視為無逐陳述統計：不進提示、不當張力證據（seen 視為 0）
-  const groupStatsMap = new Map<number, Map<number, StatementStat>>();
-  for (const g of mathResult.groups) {
-    if (g.statementStats && g.size >= MIN_GROUP_STATS_SIZE) {
-      groupStatsMap.set(g.id, new Map(g.statementStats.map((s) => [s.sid, s])));
-    } else {
-      groupStatsMap.set(g.id, new Map());
-    }
-  }
-  const reportable = reportableGroups(mathResult);
-  const reportableGroupIds = new Set(reportable.map((g) => g.id));
-
-  // 1. 嚴格跨群共識候選集：
-  // 交集數學管線檢定通過之 consensus 方向與每群平滑偽機率 (succ + 1) / (seen + 2) >= 0.60。
-  // （符合 Jigsaw SummaryStats.minCommonGroundProb = 0.60 規範）
-  // 重要：小群（size < k）才可略過；可報告群若因逐格抑制而無 cell，須以 seen=0 視為 0.5 而 fail-closed，
-  // 否則會把「全被抑制」誤標為共識（fail-open）。
-  const consensusAgreeSids = new Set<number>();
-  const consensusDisagreeSids = new Set<number>();
-  const eligibleConsensusSids = new Set<number>();
-  const consensusMinProbMap = new Map<number, number>();
-
-  if (mathResult.groups.length >= 2) {
-    // 同意共識：全體檢定通過 且 每一個可報告群體的 pAgree >= 0.60
-    // 若僅因 1..k-1 位未分群餘數造成整列逐格抑制，改採僅依入圖群體計算的 k-匿名 minGroupProb（仍 fail-closed）
-    for (const c of mathResult.consensus.agree) {
-      if (typeof c.minGroupProb === "number") consensusMinProbMap.set(c.sid, c.minGroupProb);
-      let allGroupsObserved = true;
-      let allGroupsGte60 = true;
-      for (const g of mathResult.groups) {
-        if (!reportableGroupIds.has(g.id)) continue; // 僅小群無公開統計，僅由數學管線 consensus 檢定把關
-        const gs = groupStatsMap.get(g.id)?.get(c.sid);
-        if (!gs) {
-          allGroupsObserved = false;
-          break;
-        }
-        const pAgree = (gs.agrees + 1) / (gs.seen + 2);
-        if (pAgree < 0.6) {
-          allGroupsGte60 = false;
-          break;
-        }
-      }
-      if (!allGroupsObserved) {
-        allGroupsGte60 = typeof c.minGroupProb === "number" && c.minGroupProb >= 0.6;
-      }
-      if (allGroupsGte60) {
-        consensusAgreeSids.add(c.sid);
-        eligibleConsensusSids.add(c.sid);
-      }
-    }
-
-    // 不同意共識：全體檢定通過 且 每一個可報告群體的 pDisagree >= 0.60
-    for (const c of mathResult.consensus.disagree) {
-      if (typeof c.minGroupProb === "number") consensusMinProbMap.set(c.sid, c.minGroupProb);
-      let allGroupsObserved = true;
-      let allGroupsGte60 = true;
-      for (const g of mathResult.groups) {
-        if (!reportableGroupIds.has(g.id)) continue;
-        const gs = groupStatsMap.get(g.id)?.get(c.sid);
-        if (!gs) {
-          allGroupsObserved = false;
-          break;
-        }
-        const pDisagree = (gs.disagrees + 1) / (gs.seen + 2);
-        if (pDisagree < 0.6) {
-          allGroupsGte60 = false;
-          break;
-        }
-      }
-      if (!allGroupsObserved) {
-        allGroupsGte60 = typeof c.minGroupProb === "number" && c.minGroupProb >= 0.6;
-      }
-      if (allGroupsGte60) {
-        consensusDisagreeSids.add(c.sid);
-        eligibleConsensusSids.add(c.sid);
-      }
-    }
-  }
-
-  // 2. 嚴格跨群分歧與張力集：
-  // 只有可報告群的代表性陳述能進張力池：小群的代表性方向等於個人投票
-  const eligibleTensionSids = new Set<number>();
-  for (const g of reportable) {
-    for (const r of g.representative) {
-      eligibleTensionSids.add(r.sid);
-    }
-  }
-
-  if (mathResult.groups.length >= 2) {
-    for (const sid of statementIds) {
-      if (eligibleTensionSids.has(sid)) continue;
-      const rates: number[] = [];
-      for (const g of mathResult.groups) {
-        const gs = groupStatsMap.get(g.id)?.get(sid);
-        if (gs && gs.seen > 0) {
-          rates.push(gs.agrees / gs.seen);
-        }
-      }
-      if (rates.length >= 2) {
-        const maxRate = Math.max(...rates);
-        const minRate = Math.min(...rates);
-        if (maxRate - minRate >= TENSION_AGREE_RATE_GAP) {
-          eligibleTensionSids.add(sid);
-        }
-      }
-    }
-  }
-
-  return {
-    consensusAgreeSids,
-    consensusDisagreeSids,
-    eligibleConsensusSids,
-    consensusMinProbMap,
-    eligibleTensionSids,
-    statementStatsMap,
-    groupStatsMap,
-    reportableGroupIds,
-  };
-}
+export {
+  computeEvidenceBuckets, distinguishesPair, pairAgreeRateGap,
+  pickDeterministicTensionPair, rankConsensusSids, reportableGroups,
+};
 
 /**
  * 讀取時的守門：已快取的綜整（可能產生於 k-匿名規則之前）若含有不可報告群的畫像或指名它的張力，
@@ -368,113 +211,61 @@ export function dropUnreportableGroups<T extends { groupPortraits?: unknown; ten
   synthesis: T,
   mathResult: MathResult,
 ): T {
-  // 防禦：測試用的極簡 mock 可能缺少 size/label/representative/statementStats
   const groups = Array.isArray(mathResult.groups) ? mathResult.groups : [];
-  const ok = new Set(reportableGroups(mathResult as MathResult).map((g) => g.id));
-  // 若 groups 不含可用欄位，僅做淺層過濾，避免 computeEvidenceBuckets 對不完整結構拋錯
-  const hasFullStats =
-    Array.isArray((mathResult as MathResult).statementStats) &&
-    groups.every((g: unknown) => {
-      const gg = g as Record<string, unknown>;
-      return Array.isArray(gg.representative) && typeof gg.id === "number";
-    });
-  const labelToId = new Map(groups.map((g) => [g.label, g.id]));
-  const okLabels = new Set(reportableGroups(mathResult as MathResult).map((g) => g.label));
-  // 代表性映射：僅含當前仍可報告且 nSeen >= k 的 sid
-  const repByGroup = new Map<number, Set<number>>();
-  for (const g of groups) {
-    if (!ok.has(g.id)) continue;
-    const reps = Array.isArray(g.representative) ? g.representative : [];
-    repByGroup.set(g.id, new Set(reps.map((r: { sid: number }) => r.sid)));
-  }
-  // 計算當前可報告群的逐陳述統計，供張力引用驗證（僅在結構完整時）
-  let buckets: EvidenceBuckets | null = null;
-  if (hasFullStats) {
-    try {
-      const sids = (mathResult as MathResult).statementStats.map((s) => s.sid);
-      buckets = computeEvidenceBuckets(mathResult as MathResult, sids);
-    } catch {
-      buckets = null;
-    }
-  }
-
-  const synMeta = synthesis as { privacyVersion?: unknown; mathRevision?: unknown };
-  const isStalePrivacyCurrentSnapshot =
-    isSynthesisPrivacyCurrent(synMeta) &&
-    typeof synMeta.mathRevision === "number" &&
-    synMeta.mathRevision !== mathResult.computedAt;
+  const reportable = reportableGroups({ ...mathResult, groups });
+  const byId = new Map(reportable.map((g) => [g.id, g]));
+  const byLabel = new Map(groups.map((g) => [g.label, g.id]));
+  // Incomplete snapshots have no verifiable citations. Only the current
+  // publication gate applies to their named groups.
+  const complete = Array.isArray(mathResult.statementStats) && mathResult.statementStats.every(Boolean) &&
+    Array.isArray(mathResult.consensus?.agree) &&
+    Array.isArray(mathResult.consensus?.disagree) && groups.every((g) =>
+      Array.isArray(g.representative) && typeof g.id === "number" &&
+      (!g.statementStats || (Array.isArray(g.statementStats) && g.statementStats.every(Boolean))));
+  const known = new Set(complete ? mathResult.statementStats.map((s) => s.sid) : []);
+  const rows = evidenceRows(complete ? reportable : []);
+  const revision = "mathRevision" in synthesis ? synthesis.mathRevision : undefined;
+  const stale = K.rotated(isSynthesisPrivacyCurrent(synthesis), typeof revision === "number", revision === mathResult.computedAt);
 
   let portraits: unknown = synthesis.groupPortraits;
   if (Array.isArray(synthesis.groupPortraits)) {
-    portraits = (synthesis.groupPortraits as SensemakingGroupPortrait[])
-      .filter((p) => ok.has(p.groupId))
-      .map((p) => {
-        const allowed = repByGroup.get(p.groupId) ?? new Set();
-        const groupCellStats = buckets?.groupStatsMap.get(p.groupId);
-        const filteredStances = Array.isArray(p.keyStances)
-          ? (p.keyStances as SensemakingGroupStance[]).filter((st) => {
-              if (allowed.has(st.sid)) return true;
-              if (!isStalePrivacyCurrentSnapshot) return false;
-              if (!buckets || buckets.statementStatsMap.size === 0) return true;
-              if (!buckets.statementStatsMap.has(st.sid)) return true;
-              return Boolean(groupCellStats?.has(st.sid));
-            })
-          : p.keyStances;
-        // 若畫像的關鍵立場全被當前隱私規則抑制，仍保留畫像殼（標題與人數正確），但 citations 與 stances 清空
-        if (filteredStances !== p.keyStances) {
-          return {
-            ...p,
-            keyStances: filteredStances,
-            citedStatementIds: (filteredStances as SensemakingGroupStance[]).map((s) => s.sid),
-          };
-        }
-        return p;
+    portraits = synthesis.groupPortraits
+      .filter((p: SensemakingGroupPortrait) => byId.has(p.groupId))
+      .map((p: SensemakingGroupPortrait) => {
+        if (!Array.isArray(p.keyStances)) return p;
+        const group = byId.get(p.groupId);
+        const allowed = new Set(group && Array.isArray(group.representative) ? representativesOf(group).map((r) => r.sid) : []);
+        const stats = rows.get(p.groupId);
+        const keyStances = p.keyStances.filter(({ sid }) =>
+          K.stance(allowed.has(sid), stale, known.has(sid), stats?.has(sid) ?? false));
+        return { ...p, keyStances, citedStatementIds: keyStances.map((s) => s.sid) };
       });
   }
 
   let tensions: unknown = synthesis.tensions;
   if (Array.isArray(synthesis.tensions)) {
-    tensions = (synthesis.tensions as SensemakingTension[]).filter((t) => {
-      if (!ok.has(t.groupAId) || !ok.has(t.groupBId)) return false;
-      // 當前結果不完整（測試 mock）或無逐陳述統計時，僅以群組大小做淺層過濾
-      if (!buckets || buckets.statementStatsMap.size === 0) return true;
-      const groupA = groups.find((g) => g.id === t.groupAId);
-      const groupB = groups.find((g) => g.id === t.groupBId);
-      if (!groupA || !groupB) return false;
-      // 張力的每一條引用都必須在當前仍能區分該對群體且為 publishable（逾期等待冷卻期之現行隱私版快照仍嚴守格子可發佈性，不因群標號互換誤刪張力）
-      if (!Array.isArray(t.citedStatementIds) || t.citedStatementIds.length === 0) return true;
-      return (t.citedStatementIds as number[]).every((sid) => {
-        // 若該 sid 不在當前 statementStatsMap（例如 mock 空統計），視為無法驗證而保留
-        if (!buckets.statementStatsMap.has(sid)) return true;
-        const gap = pairAgreeRateGap(buckets.groupStatsMap, sid, t.groupAId, t.groupBId);
-        if (gap === null) return false;
-        if (isStalePrivacyCurrentSnapshot) return true;
-        return distinguishesPair(buckets.groupStatsMap, reportableGroups(mathResult as MathResult).length, sid, groupA, groupB);
-      });
+    tensions = synthesis.tensions.filter((t: SensemakingTension) => {
+      const a = byId.get(t.groupAId);
+      const b = byId.get(t.groupBId);
+      if (!K.names(Boolean(a), Boolean(b))) return false;
+      const citations = Array.isArray(t.citedStatementIds) ? t.citedStatementIds : [];
+      return citations.every((sid) => K.retain(
+        known.has(sid), stale, pairAgreeRateGap(rows, sid, t.groupAId, t.groupBId) !== null,
+        Boolean(a && b && complete && distinguishesPair(rows, reportable.length, sid, a, b)),
+      ));
     });
   }
 
-  let themes: unknown = (synthesis as { themes?: unknown }).themes;
-  if (Array.isArray(themes)) {
-    themes = (themes as SensemakingTheme[]).filter((th) => {
-      // 確定性主題「Distinctive to group C / 第 C 群代表性意見」若指名現已不可報告的群，整條主題移除
-      const enMatch = typeof th.title === "string" ? th.title.match(/^Distinctive to group\s+(.+)$/i) : null;
-      const zhMatch = typeof th.title === "string" ? th.title.match(/^第\s*(.+?)\s*群/) : null;
-      const label = enMatch ? enMatch[1]!.trim() : zhMatch ? zhMatch[1]!.trim() : null;
-      if (label) {
-        const gid = labelToId.get(label);
-        if (gid !== undefined && !ok.has(gid)) return false;
-        if (gid === undefined && !okLabels.has(label)) {
-          // 標籤對應的群已不存在或不可報告，視為隱私舊主題
-          // 僅當標題明顯為 Distinctive 樣式時才移除，避免誤刪 LLM 自訂主題
-          return false;
-        }
-      }
-      return true;
+  let themes: unknown = synthesis.themes;
+  if (Array.isArray(synthesis.themes)) {
+    themes = synthesis.themes.filter((th: SensemakingTheme) => {
+      const title = typeof th.title === "string" ? th.title : "";
+      const label = (title.match(/^Distinctive to group\s+(.+)$/i)?.[1] ?? title.match(/^第\s*(.+?)\s*群/)?.[1])?.trim();
+      const id = label ? byLabel.get(label) : undefined;
+      return K.theme(Boolean(label), id !== undefined && byId.has(id));
     });
   }
-
-  return { ...synthesis, groupPortraits: portraits, tensions, themes } as T;
+  return { ...synthesis, groupPortraits: portraits, tensions, themes };
 }
 
 /**
@@ -485,39 +276,6 @@ export function isSynthesisPrivacyCurrent(synthesis: unknown): boolean {
   if (typeof synthesis !== "object" || synthesis === null) return false;
   const rec = synthesis as Record<string, unknown>;
   return rec.privacyVersion === SYNTHESIS_PRIVACY_VERSION;
-}
-
-/** 確定性 fallback 的張力配對：回傳證據最多的一對可報告群與其引用；無證據回傳 null。 */
-export function pickDeterministicTensionPair(
-  groups: MathResult["groups"],
-  groupStatsMap: Map<number, Map<number, StatementStat>>,
-  eligibleTensionSids: Iterable<number>,
-  known: Set<number>,
-): { gA: MathResult["groups"][number]; gB: MathResult["groups"][number]; cites: number[] } | null {
-  const pool = [...eligibleTensionSids].filter((sid) => known.has(sid));
-  let best: { gA: MathResult["groups"][number]; gB: MathResult["groups"][number]; cites: number[]; gapSum: number } | null =
-    null;
-  for (let i = 0; i < groups.length; i++) {
-    for (let j = i + 1; j < groups.length; j++) {
-      const gA = groups[i]!;
-      const gB = groups[j]!;
-      const scored = pool
-        .filter((sid) => distinguishesPair(groupStatsMap, groups.length, sid, gA, gB))
-        .map((sid) => ({ sid, gap: pairAgreeRateGap(groupStatsMap, sid, gA.id, gB.id) ?? 0 }))
-        .sort((x, y) => y.gap - x.gap || x.sid - y.sid)
-        .slice(0, 4);
-      if (scored.length === 0) continue;
-      const gapSum = scored.reduce((acc, x) => acc + x.gap, 0);
-      if (
-        !best ||
-        scored.length > best.cites.length ||
-        (scored.length === best.cites.length && gapSum > best.gapSum + 1e-9)
-      ) {
-        best = { gA, gB, cites: scored.map((x) => x.sid), gapSum };
-      }
-    }
-  }
-  return best ? { gA: best.gA, gB: best.gB, cites: best.cites } : null;
 }
 
 export function generateDeterministicSensemaking(input: {
@@ -552,11 +310,7 @@ export async function generateSensemaking(
   const { ai, lang, title, description, mathResult, statements, mathRevision, now } = input;
   const reserveGlobal: GlobalNeuronReserve = input.reserveGlobal ?? (async () => false);
 
-  if (
-    mathResult.nParticipantsClustered < MIN_PARTICIPANTS_FOR_SYNTHESIS ||
-    mathResult.k < 2 ||
-    statements.length < MIN_STATEMENTS_FOR_SYNTHESIS
-  ) {
+  if (!K.sufficient(nat(mathResult.nParticipantsClustered), nat(mathResult.k), statements.length)) {
     return {
       status: "insufficient",
       reason:
@@ -635,9 +389,7 @@ async function discoverTopics(
   ledger: NeuronLedger,
   reserveGlobal: GlobalNeuronReserve,
 ): Promise<SensemakingTopic[] | null> {
-  const count = statements.length;
-  const targetMin = Math.min(3, count);
-  const targetMax = Math.min(7, Math.max(3, count));
+  const { low: targetMin, high: targetMax } = K.topics(statements.length);
 
   const systemPrompt = `You are a neutral, rigorous deliberative sensemaker.
 Analyze the provided public opinion statements from a deliberation wikisurvey.
@@ -1026,42 +778,6 @@ Statements to Categorize:
 
 // ---- 階段四：綜整調用（Synthesis over Aggregates + Buckets） ----
 
-/** Deterministic rank: stronger cross-group min-p first, then sid. Exported so tests fail if the cap is dropped. */
-export function rankConsensusSids(
-  sids: Iterable<number>,
-  groupStatsMap: Map<number, Map<number, StatementStat>>,
-  groups: { id: number }[],
-  consensusMinProbMap?: Map<number, number>,
-): number[] {
-  const strength = (sid: number): number => {
-    let min = 1;
-    let missingCell = false;
-    for (const g of groups) {
-      // 無逐陳述統計的群（低於 k-匿名下限）不參與排序，否則所有 sid 都被壓成 0.5 而退化為 sid 順序
-      if ((groupStatsMap.get(g.id)?.size ?? 0) === 0) continue;
-      const gs = groupStatsMap.get(g.id)?.get(sid);
-      if (!gs) {
-        missingCell = true;
-        continue;
-      }
-      const p = (Math.max(gs.agrees, gs.disagrees) + 1) / (gs.seen + 2);
-      if (p < min) min = p;
-    }
-    if (missingCell && consensusMinProbMap?.has(sid)) {
-      return consensusMinProbMap.get(sid)!;
-    }
-    if (missingCell) {
-      return Math.min(min, 0.5);
-    }
-    return min;
-  };
-  return [...sids].sort((a, b) => {
-    const d = strength(b) - strength(a);
-    if (Math.abs(d) > 1e-9) return d;
-    return a - b;
-  });
-}
-
 async function synthesizeDeliberation(
   ai: Ai,
   lang: "zh" | "en",
@@ -1094,7 +810,7 @@ async function synthesizeDeliberation(
   const themesPrompt = themes
     .map(
       (t) =>
-        `- Theme ${t.id} (${sanitizeUntrusted(t.title)}): ${t.primaryStatementIds.length} statements [#${t.primaryStatementIds.slice(0, 8).join(", #")}]`,
+        `- Theme ${t.id} (${sanitizeUntrusted(t.title)}): ${t.primaryStatementIds.length} statements [#${t.primaryStatementIds.slice(0, REPORT_LIMITS.examples).join(", #")}]`,
     )
     .join("\n");
 
@@ -1123,50 +839,7 @@ async function synthesizeDeliberation(
   }
 
   // 排序並限制張力證據數量（最多 24 筆）：依跨群同意率最大差距排序，並以代表性陳述/SID 確定性 tie-break
-  const repPriorityMap = new Map<number, { isRep: boolean; maxRepness: number }>();
-  for (const g of reportable) {
-    for (const r of g.representative) {
-      const prev = repPriorityMap.get(r.sid);
-      if (!prev) {
-        repPriorityMap.set(r.sid, { isRep: true, maxRepness: r.repness });
-      } else if (r.repness > prev.maxRepness) {
-        prev.maxRepness = r.repness;
-      }
-    }
-  }
-
-  function getInterGroupAgreeRateGap(sid: number): number {
-    const rates: number[] = [];
-    for (const g of reportable) {
-      const gs = groupStatsMap.get(g.id)?.get(sid);
-      if (gs && gs.seen > 0) {
-        rates.push(gs.agrees / gs.seen);
-      }
-    }
-    if (rates.length < 2) return 0;
-    return Math.max(...rates) - Math.min(...rates);
-  }
-
-  const rankedTensionSids = [...eligibleTensionSids]
-    .sort((a, b) => {
-      const gapA = getInterGroupAgreeRateGap(a);
-      const gapB = getInterGroupAgreeRateGap(b);
-      const diff = gapB - gapA;
-      if (Math.abs(diff) > 1e-6) return diff;
-
-      const repA = repPriorityMap.get(a);
-      const repB = repPriorityMap.get(b);
-      const isRepA = repA?.isRep ? 1 : 0;
-      const isRepB = repB?.isRep ? 1 : 0;
-      if (isRepB !== isRepA) return isRepB - isRepA;
-
-      const maxRepA = repA?.maxRepness ?? 0;
-      const maxRepB = repB?.maxRepness ?? 0;
-      if (Math.abs(maxRepB - maxRepA) > 1e-6) return maxRepB - maxRepA;
-
-      return a - b;
-    })
-    .slice(0, MAX_TENSION_PROMPT_STATEMENTS);
+  const rankedTensionSids = promptOrder(buckets, reportable).slice(0, MAX_TENSION_PROMPT_STATEMENTS);
 
   const shownTensionSids = new Set<number>();
   const tensionItems: string[] = [];
@@ -1192,9 +865,9 @@ async function synthesizeDeliberation(
     .map((g) => {
       const allowedSids: number[] = [];
       const seenAllowed = new Set<number>();
-      const repAgrees = g.representative
+      const repAgrees = representativesOf(g)
         .filter((r) => r.direction === "agree")
-        .slice(0, 4)
+        .slice(0, K.citations())
         .map((r) => {
           shownGroupRepSids.add(r.sid);
           if (!seenAllowed.has(r.sid)) {
@@ -1204,9 +877,9 @@ async function synthesizeDeliberation(
           const t = statementMap.get(r.sid) || "";
           return `[#${r.sid}] agree "${sanitizeUntrusted(t)}" (${Math.round(r.prob * 100)}% in-group)`;
         });
-      const repDisagrees = g.representative
+      const repDisagrees = representativesOf(g)
         .filter((r) => r.direction === "disagree")
-        .slice(0, 4)
+        .slice(0, K.citations())
         .map((r) => {
           shownGroupRepSids.add(r.sid);
           if (!seenAllowed.has(r.sid)) {
@@ -1340,7 +1013,7 @@ ${groupPortraitsPrompt}`;
           pcts.add(Math.round((gs.disagrees / gs.seen) * 100));
           pcts.add(Math.round((gs.passes / gs.seen) * 100));
         }
-        const rep = g.representative.find((r) => r.sid === sid);
+        const rep = representativesOf(g).find((r) => r.sid === sid);
         if (rep && Number.isFinite(rep.prob)) {
           pcts.add(Math.round(rep.prob * 100));
         }
@@ -1397,9 +1070,7 @@ ${groupPortraitsPrompt}`;
     const sanitizedModelSummary = sanitizeText(rawOverview.summary, 1000);
     const overviewGroundedPcts = buildGroundedPercentages(dedupeSids, reportable, true);
     if (
-      rawCitations.length >= 1 &&
-      rawCitations.length <= 5 &&
-      dedupeSids.length === rawCitations.length &&
+      K.valid_count(rawCitations.length, dedupeSids.length, true) &&
       sanitizedModelSummary.length > 0 &&
       isFaithfulProse(sanitizedModelSummary, {
         allowedSids: finalEvidenceUnionSids,
@@ -1452,7 +1123,7 @@ ${groupPortraitsPrompt}`;
         const numericCitations = rawCitations.filter((sid): sid is number => typeof sid === "number");
 
         // 嚴格規則：必須有 1..4 筆引用且所有引用均屬於 shownConsensusSids（不可超過 4 筆截斷違規）
-        const allNumeric = rawCitations.length >= 1 && rawCitations.length <= 4 && numericCitations.length === rawCitations.length;
+        const allNumeric = K.valid_count(rawCitations.length, numericCitations.length, false);
         const allValidEvidence = allNumeric && numericCitations.every((sid) => shownConsensusSids.has(sid));
 
         if (titleClean && descClean && allValidEvidence) {
@@ -1477,7 +1148,7 @@ ${groupPortraitsPrompt}`;
                 direction: dir,
                 citedStatementIds: dedupeSids,
               });
-              if (commonGroundPoints.length >= 5) break;
+              if (commonGroundPoints.length >= REPORT_LIMITS.points) break;
             }
           }
         }
@@ -1487,7 +1158,7 @@ ${groupPortraitsPrompt}`;
 
   // 確定性備援共識點（若模型未產出或引用違規，且有共識池陳述）
   if (commonGroundPoints.length === 0 && eligibleConsensusSids.size > 0) {
-    for (const sid of [...eligibleConsensusSids].slice(0, 3)) {
+    for (const sid of [...eligibleConsensusSids].slice(0, REPORT_LIMITS.fallback)) {
       const text = statementMap.get(sid);
       const stat = statementStatsMap.get(sid);
       if (!text || !stat || stat.seen === 0) continue;
@@ -1534,7 +1205,7 @@ ${groupPortraitsPrompt}`;
         (item as Record<string, unknown>).groupId === g.id,
     ) as Record<string, unknown> | undefined;
 
-    const repMap = new Map(g.representative.map((r) => [r.sid, r]));
+    const repMap = new Map(representativesOf(g).map((r) => [r.sid, r]));
     const repSidSet = new Set(repMap.keys());
     const stances: SensemakingGroupStance[] = [];
     const seenStanceSids = new Set<number>();
@@ -1543,7 +1214,7 @@ ${groupPortraitsPrompt}`;
     if (found && Array.isArray(found.keyStances)) {
       const rawStances = found.keyStances;
       // 必須為 1..4 則合法 keyStances，任何格式不合、非代表性、重複或超過 4 則皆使 modelHasValidStances = false
-      if (rawStances.length >= 1 && rawStances.length <= 4) {
+      if (K.valid_count(rawStances.length, rawStances.length, false)) {
         let allStancesValid = true;
         const candidateStances: SensemakingGroupStance[] = [];
 
@@ -1612,7 +1283,7 @@ ${groupPortraitsPrompt}`;
     }
     // 若未有合法代表立場，確定性填入前 3 則代表性陳述
     if (stances.length === 0 && g.representative.length > 0) {
-      for (const rep of g.representative.slice(0, 3)) {
+      for (const rep of g.representative.slice(0, REPORT_LIMITS.fallback)) {
         const text = statementMap.get(rep.sid);
         stances.push({
           sid: rep.sid,
@@ -1667,7 +1338,7 @@ ${groupPortraitsPrompt}`;
         const rawCitations = Array.isArray(rec.citedStatementIds) ? rec.citedStatementIds : [];
         const numericCitations = rawCitations.filter((sid): sid is number => typeof sid === "number");
         // 必須為 1..4 筆引用且全部為數字
-        const allNumeric = rawCitations.length >= 1 && rawCitations.length <= 4 && numericCitations.length === rawCitations.length;
+        const allNumeric = K.valid_count(rawCitations.length, numericCitations.length, false);
 
         // 嚴格 Fail Closed：全部引用必須為數字、在 shownTensionSids 內且兩群皆有真實觀測（seen > 0，防止幻覺/未觀測/共識句子）；
         // 若僅有個別兩群皆有觀測的張力池陳述不區分「這一對」群體，僅剔除該無效引用並保留其餘合法對比引用，不再誤殺整條張力
@@ -1731,7 +1402,7 @@ ${groupPortraitsPrompt}`;
             bridgingQuestion: questionClean,
             citedStatementIds: dedupeCitations,
           });
-          if (tensions.length >= 6) break;
+          if (tensions.length >= REPORT_LIMITS.tensions) break;
         }
       }
     }
@@ -1846,7 +1517,7 @@ export function buildDeterministicSynthesis(
   // 只為可報告群建「代表性意見」主題：小群的代表性陳述已遮蔽，其陳述由「全部意見」主題涵蓋
   for (const g of mathResult.groups.filter((g) => reportableGroupIds.has(g.id))) {
     const sids = [
-      ...new Set(g.representative.map((r) => r.sid).filter((sid) => known.has(sid) && !assigned.has(sid))),
+      ...new Set(representativesOf(g).map((r) => r.sid).filter((sid) => known.has(sid) && !assigned.has(sid))),
     ];
     if (sids.length === 0) continue;
     const id = `t${themes.length + 1}`;
@@ -1880,7 +1551,7 @@ export function buildDeterministicSynthesis(
     });
   }
   const keyPoints: SensemakingCommonGroundPoint[] = [];
-  for (const sid of rankConsensusSids(eligibleConsensusSids, groupStatsMap, mathResult.groups, consensusMinProbMap).slice(0, 5)) {
+  for (const sid of rankConsensusSids(eligibleConsensusSids, groupStatsMap, mathResult.groups, consensusMinProbMap).slice(0, REPORT_LIMITS.points)) {
     if (!known.has(sid)) continue;
     const text = statementMap.get(sid);
     const stat = statementStatsMap.get(sid);
@@ -1902,7 +1573,7 @@ export function buildDeterministicSynthesis(
   const groupPortraits: SensemakingGroupPortrait[] = reportable.map((g) => {
     const stances = g.representative
       .filter((rep) => known.has(rep.sid))
-      .slice(0, 3)
+      .slice(0, REPORT_LIMITS.fallback)
       .map((rep) => ({
         sid: rep.sid,
         stance: (rep.direction === "disagree" ? "disagree" : "agree") as "agree" | "disagree",
@@ -2238,25 +1909,8 @@ function hasUnreportableGroupMention(text: string, unreportableLabels: readonly 
   return false;
 }
 
-function hasFabricatedPercentage(
-  text: string,
-  groundedPercentages: ReadonlySet<number>,
-): boolean {
-  const mentioned = extractMentionedPercentages(text);
-  if (mentioned.length === 0) return false;
-  for (const val of mentioned) {
-    if (!Number.isFinite(val) || val < 0 || val > 100) return true;
-    if (groundedPercentages.size === 0) return true;
-    let matched = false;
-    for (const g of groundedPercentages) {
-      if (Math.abs(val - g) <= 2) {
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) return true;
-  }
-  return false;
+function hasFabricatedPercentage(text: string, groundedPercentages: ReadonlySet<number>): boolean {
+  return extractMentionedPercentages(text).some((value) => fabricated(value, groundedPercentages));
 }
 
 function hasInvalidInlineSidMention(
@@ -2266,7 +1920,7 @@ function hasInvalidInlineSidMention(
 ): boolean {
   const mentioned = extractHashSidMentions(text);
   for (const sid of mentioned) {
-    if (!sourceHashSids.has(sid) && !allowedSids.has(sid)) {
+    if (!K.inline_sid(sourceHashSids.has(sid), allowedSids.has(sid))) {
       return true;
     }
   }

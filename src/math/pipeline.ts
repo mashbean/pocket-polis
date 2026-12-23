@@ -1,9 +1,11 @@
+import { BallotBoxes, type Counted, Publication, shortList, USUAL_K } from "../core/privacy";
+import { explained } from "../core/groups";
 import { bridgingRank } from "./bridging";
 import { diverseBjrTensions } from "./diverse-bjr";
 import { buildMatrix, inclusionThreshold } from "./matrix";
-import { chooseGroups } from "./kmeans";
+import { chooseGroups, oneGroup } from "./kmeans";
 import { powerPCA, projectParticipants } from "./pca";
-import { consensusStatements, propTest, representativeStatements } from "./repness";
+import { answersByGroup, consensusStatements, propTest, representativeStatements, SHORT_LIST } from "./repness";
 import { hashSeed, mulberry32 } from "./rng";
 import type {
   ConsensusStatement,
@@ -67,34 +69,8 @@ export function computeMath(input: PipelineInput): PipelineOutput {
 
   // 投影可能放大微小差異；參照 civic-talk 的變異解釋門檻，在完整投票空間
   // 檢查分群，而非把投影上看似分離的點直接當成不同陣營。
-  if (grouping.k > 1) {
-    const sums = Array.from({ length: grouping.k }, () => new Float64Array(statementIds.length));
-    const sizes = new Array<number>(grouping.k).fill(0);
-    matrix.centered.forEach((row, i) => {
-      const group = grouping.assignments[i]!;
-      sizes[group]!++;
-      row.forEach((value, j) => { sums[group]![j]! += value; });
-    });
-    let total = 0;
-    let within = 0;
-    matrix.centered.forEach((row, i) => {
-      const group = grouping.assignments[i]!;
-      row.forEach((value, j) => {
-        total += value * value;
-        within += (value - sums[group]![j]! / sizes[group]!) ** 2;
-      });
-    });
-    if (total <= 1e-10 || within > total / 3) {
-      grouping = {
-        k: 1,
-        assignments: projected.map(() => 0),
-        centers: [{
-          x: projected.reduce((sum, p) => sum + p.x, 0) / projected.length,
-          y: projected.reduce((sum, p) => sum + p.y, 0) / projected.length,
-        }],
-        silhouette: null,
-      };
-    }
+  if (grouping.k > 1 && !explained(answersByGroup(matrix, grouping.assignments, grouping.k))) {
+    grouping = oneGroup(projected);
   }
 
   // 依群大小重新編號（最大的是 A），視覺與敘事穩定
@@ -116,7 +92,7 @@ export function computeMath(input: PipelineInput): PipelineOutput {
   });
   const groupStats = tallyGroupStatements(votes, statementIds, pidToGroup, grouping.k);
 
-  const reps = representativeStatements(matrix, assignments, grouping.k);
+  const reps = representativeStatements(matrix, assignments, grouping.k, SHORT_LIST);
   const groups: GroupResult[] = [];
   const groupCenters: [number, number][] = [];
   for (let g = 0; g < grouping.k; g++) {
@@ -130,7 +106,8 @@ export function computeMath(input: PipelineInput): PipelineOutput {
       label: GROUP_LABELS[g] ?? `${g + 1}`,
       size: members.length,
       center,
-      representative: reps[g] ?? [],
+      representative: reps[g]?.shown ?? [],
+      representativeTied: reps[g]?.tied ?? [],
       statementStats: groupStats[g] ?? [],
     });
   }
@@ -143,22 +120,14 @@ export function computeMath(input: PipelineInput): PipelineOutput {
     groupCenters,
   };
 
-  const consensus = consensusStatements(matrix, assignments, grouping.k, 5, MIN_GROUP_STATS_SIZE);
+  const consensus = consensusStatements(matrix, assignments, grouping.k, SHORT_LIST, MIN_GROUP_STATS_SIZE);
   const bridging = bridgingRank(matrix, mulberry32(hashSeed(`${input.conversationId}:bridging:${votes.length}`)));
   // Pre-filter G01-F3 residual-safe statements (residual === 0 or >= k) before DiverseBJR
   // so post-filtering in privacySafeMathResult does not drop early stances and shrink coveredCount.
-  const clusteredSeenBySid = new Map<number, number>();
-  for (const g of groups) {
-    for (const cell of g.statementStats ?? []) {
-      clusteredSeenBySid.set(cell.sid, (clusteredSeenBySid.get(cell.sid) ?? 0) + cell.seen);
-    }
-  }
+  const rules = new Publication(MIN_GROUP_STATS_SIZE, groups, new Map(statementStats.map((s) => [s.sid, s])));
   const diverseAllowedSids = new Set<number>();
   for (const st of statementStats) {
-    const residual = st.seen - (clusteredSeenBySid.get(st.sid) ?? 0);
-    if (residual === 0 || residual >= MIN_GROUP_STATS_SIZE) {
-      diverseAllowedSids.add(st.sid);
-    }
+    if (rules.settled(st.sid)) diverseAllowedSids.add(st.sid);
   }
   const diverseTensions = diverseBjrTensions(matrix, { allowedSids: diverseAllowedSids });
 
@@ -189,7 +158,7 @@ export function computeMath(input: PipelineInput): PipelineOutput {
  * 即使關閉開放資料匯出也會外洩。低於此人數的群，statementStats 不進公開 /results、
  * 不進 AI 提示的群體對比、也不得作為張力證據。
  */
-export const MIN_GROUP_STATS_SIZE = 3;
+export const MIN_GROUP_STATS_SIZE = USUAL_K;
 
 /**
  * 隱私安全版 MathResult（k = MIN_GROUP_STATS_SIZE）。公開 /results 與 AI／確定性綜整一律只看這個版本；
@@ -207,116 +176,77 @@ export const MIN_GROUP_STATS_SIZE = 3;
  *    - 若有群被抑制（size < k），consensus 改以可報告群重算（無可報告群格時該條目移除）。
  *    - bridging 的 counts 一律改用已公開的全體 totals（保留 score / polarity）。
  *    - 任一陳述的未分群餘數為 1..k-1 時，consensus 條目改以全體 totals 重算 prob / probTest（保留 metric）。
+ * 每一條規則的判定都在 core/privacy 核心（定律見 core/privacy/LAWS.bend）；這裡只負責查表、浮點分數與組裝。
  */
 export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SIZE): MathResult {
   const totals = new Map(result.statementStats.map((s) => [s.sid, s]));
-  const reportable = result.groups.filter((g) => g.size >= k && Array.isArray(g.statementStats));
-  const cellOf = (g: GroupResult, sid: number) => g.statementStats?.find((s) => s.sid === sid);
-
-  // 未分群餘數（G01-F3）：全體 seen 減去所有群格 seen 之和（可報告與否皆計）。
-  const isResidualSafe = (sid: number): boolean => {
-    const total = totals.get(sid);
-    if (!total) return false;
-    let clusteredSeen = 0;
-    for (const g of result.groups) clusteredSeen += cellOf(g, sid)?.seen ?? 0;
-    const residual = total.seen - clusteredSeen;
-    return residual === 0 || residual >= k;
-  };
-
-  // 決定每個陳述是否可公佈群格（整列規則）
-  const publishableSids = new Set<number>();
-  for (const [sid, total] of totals) {
-    if (reportable.length === 0) continue;
-    let ok = true;
-    let publishedSeen = 0;
-    for (const g of reportable) {
-      const cell = cellOf(g, sid);
-      const seen = cell ? cell.seen : 0;
-      if (seen < k) {
-        ok = false;
-        break;
-      }
-      publishedSeen += seen;
-    }
-    if (!ok) continue;
-    const residual = total.seen - publishedSeen;
-    if (residual !== 0 && residual < k) continue;
-    publishableSids.add(sid);
-  }
+  const rules = new Publication(k, result.groups, totals);
+  const people = result.nParticipantsClustered;
 
   const rawDiverse = result.diverseTensions ?? null;
   const safeDiverse = ((): DiverseTensionsResult | null => {
-    if (
-      !rawDiverse ||
-      result.nParticipantsClustered < k ||
-      rawDiverse.stances.length === 0 ||
-      !rawDiverse.stances.every((s) => s.seen >= k && s.supportCount >= k)
-    ) {
-      return null;
-    }
-    const kept = rawDiverse.stances.filter((s) => isResidualSafe(s.sid));
-    if (kept.length === rawDiverse.stances.length) return rawDiverse;
-    if (kept.length === 0) return null;
-    const sumNewly = kept.reduce((sum, s) => sum + s.newlyCovered, 0);
-    const maxSupport = kept.reduce((m, s) => Math.max(m, s.supportCount), 0);
-    const coveredCount = Math.min(rawDiverse.nParticipants, Math.max(sumNewly, maxSupport));
+    if (!rawDiverse) return null;
+    const verdict = rules.tensions(people, rawDiverse.nParticipants, rawDiverse.stances);
+    if (verdict.$ === "Withheld") return null;
+    if (verdict.$ === "Whole") return rawDiverse;
+    // 未分群餘數不安全的立場逐則移除（G01-F3），其餘立場與順序不變。聚合欄位依保留立場重算；
+    // minPairwiseDistance 無法由已公開欄位重算故保留原值，僅剩一則時歸 null。
     return {
       ...rawDiverse,
-      stances: kept,
-      coveredCount,
-      coverageRatio: rawDiverse.nParticipants > 0 ? round(coveredCount / rawDiverse.nParticipants) : 0,
-      minPairwiseDistance: kept.length >= 2 ? rawDiverse.minPairwiseDistance : null,
+      stances: rawDiverse.stances.filter((s) => rules.settled(s.sid)),
+      coveredCount: verdict.covered,
+      coverageRatio: rawDiverse.nParticipants > 0 ? round(verdict.covered / rawDiverse.nParticipants) : 0,
+      minPairwiseDistance: verdict.apart ? rawDiverse.minPairwiseDistance : null,
     };
   })();
 
-  const sanitizeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] => {
-    if (result.nParticipantsClustered < k || reportable.length < 2) {
-      return list.map((c) => ({ ...c, minGroupProb: null }));
-    }
-    if (k !== MIN_GROUP_STATS_SIZE) {
-      return list.map((c) => (publishableSids.has(c.sid) ? c : { ...c, minGroupProb: null }));
-    }
-    return list;
-  };
+  const sanitizeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] =>
+    list.map((c) => (rules.keepsFloor(people, c.sid) ? c : { ...c, minGroupProb: null }));
 
-  const hasSuppressedGroup = result.groups.some((g) => g.size < k);
-
+  // consensus 改以可報告群重算：prob / metric / probTest 皆只來自已公佈的可報告格，
+  // 差分只能得到 1（或可報告群自身的資訊）；沒有可公佈格的條目移除，不清空整批。
   const recomputeConsensus = (list: ConsensusStatement[]): ConsensusStatement[] => {
-    if (!hasSuppressedGroup) return list;
+    if (!rules.suppressed) return list;
     const out: ConsensusStatement[] = [];
     for (const c of list) {
-      if (reportable.length === 0 || !publishableSids.has(c.sid)) continue;
+      if (!rules.survives(c.sid)) continue;
       let succ = 0;
-      let seen = 0;
       let metric = 1;
-      let ok = true;
-      for (const g of reportable) {
-        const cell = cellOf(g, c.sid);
-        if (!cell) {
-          ok = false;
-          break;
-        }
+      for (const cell of rules.reportedCells(c.sid)) {
         const s = c.direction === "agree" ? cell.agrees : cell.disagrees;
         succ += s;
-        seen += cell.seen;
         metric *= (s + 1) / (cell.seen + 2);
       }
-      if (!ok) continue;
+      const seen = rules.shownViewers(c.sid);
       out.push({ ...c, prob: (succ + 1) / (seen + 2), probTest: propTest(succ, seen), metric });
     }
     out.sort((a, b) => b.metric - a.metric || a.sid - b.sid);
     return out;
   };
 
+  // 未分群餘數不安全時（G01-F3）：consensus 條目、metric 與 minGroupProb 依既有設計保留，
+  // 但只彙總已分群者的 prob / probTest 改以已公開的全體 totals 計算，使 prob 反推只能得到
+  // 全體票數。須在可報告群重算之後套用（先重算 metric，再以 totals 取代 prob / probTest）；
+  // 餘數安全（0 或 >= k）的條目不動。
   const totalsBasedConsensus = (list: ConsensusStatement[]): ConsensusStatement[] =>
     list.map((c) => {
-      if (isResidualSafe(c.sid)) return c;
-      const total = totals.get(c.sid);
+      const total = rules.publicTotal(c.sid);
       if (!total) return c;
       const succ = c.direction === "agree" ? total.agrees : total.disagrees;
       return { ...c, prob: (succ + 1) / (total.seen + 2), probTest: propTest(succ, total.seen) };
     });
 
+  // 同分與否依公開後的 metric 重新判定：重算可能改變名次，讀者看到的截斷必須能由看得到的分數解釋。
+  const publishConsensus = (direction: "agree" | "disagree") => {
+    const ranked = [...result.consensus[direction], ...(result.consensus.tied?.[direction] ?? [])];
+    const { shown, tied } = shortList(recomputeConsensus(sanitizeConsensus(ranked)), SHORT_LIST);
+    return { shown: totalsBasedConsensus(shown), tied: totalsBasedConsensus(tied) };
+  };
+  const agree = publishConsensus("agree");
+  const disagree = publishConsensus("disagree");
+
+  // bridging 一律保留 score / polarity，counts 改用已公開的全體 totals（不論是否有群被抑制）:
+  // 全體減 bridging 恆為 0，不再是僅入圖彙總的精確差分；無全體統計的陳述直接移除。
   const safeBridging = (() => {
     if (!result.bridging) return result.bridging;
     const statements = [];
@@ -330,22 +260,29 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
 
   return {
     ...result,
-    pcaModel: result.nParticipantsClustered >= k ? result.pcaModel : undefined,
-    diverseTensions: safeDiverse,
     bridging: safeBridging,
+    pcaModel: rules.reaches(people) ? result.pcaModel : undefined,
     consensus: {
-      agree: totalsBasedConsensus(recomputeConsensus(sanitizeConsensus(result.consensus.agree))),
-      disagree: totalsBasedConsensus(recomputeConsensus(sanitizeConsensus(result.consensus.disagree))),
+      agree: agree.shown,
+      disagree: disagree.shown,
+      ...(result.consensus.tied && { tied: { agree: agree.tied, disagree: disagree.tied } }),
     },
+    diverseTensions: safeDiverse,
     groups: result.groups.map((g) => {
-      if (g.size < k) {
+      if (!rules.reaches(g.size)) {
         const { statementStats: _omit, ...rest } = g;
-        return { ...rest, representative: [], statsRedacted: true };
+        return { ...rest, representative: [], representativeTied: [], statsRedacted: true };
       }
+      const { shown, tied } = shortList(
+        [...g.representative, ...(g.representativeTied ?? [])]
+          .filter((r) => rules.reaches(r.nSeen) && rules.publishable(r.sid)),
+        SHORT_LIST,
+      );
       return {
         ...g,
-        representative: g.representative.filter((r) => r.nSeen >= k && publishableSids.has(r.sid)),
-        statementStats: (g.statementStats ?? []).filter((s) => publishableSids.has(s.sid)),
+        representative: shown,
+        representativeTied: tied,
+        statementStats: (g.statementStats ?? []).filter((s) => rules.publishable(s.sid)),
       };
     }),
   };
@@ -354,19 +291,20 @@ export function privacySafeMathResult(result: MathResult, k = MIN_GROUP_STATS_SI
 /** @deprecated 舊名；請用 privacySafeMathResult */
 export const redactSmallGroupStats = privacySafeMathResult;
 
-function tallyStatements(votes: VoteRow[], statementIds: number[]): StatementStat[] {
-  const stats = new Map<number, StatementStat>(
-    statementIds.map((sid) => [sid, { sid, agrees: 0, disagrees: 0, passes: 0, seen: 0 }]),
-  );
+/** 每一格的票數：box 回傳格子編號，不計入的票回傳 undefined */
+function tally(votes: VoteRow[], boxes: number, box: (v: VoteRow) => number | undefined): Counted[] {
+  const counter = new BallotBoxes(boxes);
   for (const v of votes) {
-    const s = stats.get(v.sid);
-    if (!s) continue;
-    s.seen++;
-    if (v.value === 1) s.agrees++;
-    else if (v.value === -1) s.disagrees++;
-    else s.passes++;
+    const at = box(v);
+    if (at !== undefined) counter.cast(at, v.value);
   }
-  return [...stats.values()];
+  return counter.counts();
+}
+
+function tallyStatements(votes: VoteRow[], statementIds: number[]): StatementStat[] {
+  const sids = [...new Set(statementIds)];
+  const boxOf = new Map(sids.map((sid, box) => [sid, box]));
+  return tally(votes, sids.length, (v) => boxOf.get(v.sid)).map((counted, box) => ({ sid: sids[box]!, ...counted }));
 }
 
 function tallyGroupStatements(
@@ -375,21 +313,16 @@ function tallyGroupStatements(
   pidToGroup: Map<string, number>,
   k: number,
 ): StatementStat[][] {
-  const stats: StatementStat[][] = Array.from({ length: k }, () =>
-    statementIds.map((sid) => ({ sid, agrees: 0, disagrees: 0, passes: 0, seen: 0 })),
-  );
-  const maps = stats.map((list) => new Map<number, StatementStat>(list.map((s) => [s.sid, s])));
-  for (const v of votes) {
+  const width = statementIds.length;
+  const boxOf = new Map(statementIds.map((sid, box) => [sid, box]));
+  const counted = tally(votes, k * width, (v) => {
     const g = pidToGroup.get(v.pid);
-    if (g === undefined || g < 0 || g >= k) continue;
-    const target = maps[g]!.get(v.sid);
-    if (!target) continue;
-    target.seen++;
-    if (v.value === 1) target.agrees++;
-    else if (v.value === -1) target.disagrees++;
-    else target.passes++;
-  }
-  return stats;
+    const box = boxOf.get(v.sid);
+    return g === undefined || g < 0 || g >= k || box === undefined ? undefined : g * width + box;
+  });
+  return Array.from({ length: k }, (_, g) =>
+    statementIds.map((sid, box) => ({ sid, ...counted[g * width + box]! })),
+  );
 }
 
 function round(x: number): number {

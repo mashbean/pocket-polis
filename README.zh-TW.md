@@ -27,6 +27,7 @@ Cloudflare Worker（路由、驗證、安全標頭、Workers Cache、靜態資�
 Durable Object「Conversation」（一場討論一個）
    ├─ 內建 SQLite：statements / votes / participants / 審議綜整快照
    ├─ 數學管線（src/math/*）：變動時重算並快取
+   ├─ 已驗證核心（core/*）：以 Bend 證明的判斷，輸出成 JavaScript
    └─ AI 佇列消費者：Workers AI（@cf/google/gemma-4-26b-a4b-it）透過 Cloudflare Queues 非同步綜整
 ```
 
@@ -71,6 +72,10 @@ npx --yes github:mashbean/pocket-polis install-skill
 ## 演算法忠實度
 
 純數學 Polis 運算管線（PCA、k-means 分群、共識檢定與代表性意見分析）依 Polis 公開文獻（[compdemocracy.org/algorithms](https://compdemocracy.org/algorithms/)、Small et al. 2021）clean-room 重新實作，未使用官方 AGPL 程式碼。原生 AI 審議綜整管線設計概念參考了 [g0v/sensemaker-frontend](https://github.com/g0v/sensemaker-frontend/tree/6303d8)（鎖定 commit `6303d8`）、[bestian/sensemaker-backend](https://github.com/bestian/sensemaker-backend/tree/164a71)（鎖定 commit `164a71`）以及 [bestian/sensemaking-tools](https://github.com/bestian/sensemaking-tools/tree/b5fb897b13c3f25aaffb8fb0d453b4defde1962a)（鎖定 commit `b5fb897b13c3f25aaffb8fb0d453b4defde1962a`），並針對 Serverless 邊緣運行進行了完整重構。已用官方開放資料（CC BY 4.0）驗證（[docs/validation-opendata.md](docs/validation-opendata.md)）：vTaiwan UberX、Brexit、Bowling Green 三個資料集群數全對、ARI 0.78–0.86、purity 0.94–0.96；最大資料集（22.5 萬票、607 句、2,010 人）236ms 算完。已知偏差：[docs/algorithm.md](docs/algorithm.md)。
+
+## 已驗證核心
+
+Worker 有七個部分以 [Bend](https://github.com/bendlang/bend) 寫成，附 250 條定律，由證明檢查器確認對所有輸入都成立：地圖該不該分組、分成幾組，哪些統計可以公開、誰和短名單的最後一則同分、報告可以引用什麼、張力光譜如何挑選、匯出如何加引號、AI 可以花多少額度，以及決定性的亂數。Worker 執行的是 Bend 輸出的 JavaScript，所以執行或部署都不需要安裝 Bend。修改核心的方法與定律沒有涵蓋的範圍見 [core/README.md](core/README.md)。
 
 ## 授權與命名
 

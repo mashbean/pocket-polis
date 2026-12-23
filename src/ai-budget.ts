@@ -15,6 +15,10 @@
  * Queues are a separate meter (operations), not neurons.
  */
 
+import { listOf } from "./core/host";
+import { MICROS_PER_NEURON, microsDown, microsUp } from "./core/ledger";
+import ledger from "./core/ledger.generated.mjs";
+
 export const NEURONS_PER_M_INPUT = 9091;
 export const NEURONS_PER_M_OUTPUT = 27273;
 export const FREE_NEURONS_PER_DAY = 10_000;
@@ -84,30 +88,48 @@ export function formatStatementsUtf8(
   statements: { sid: number; text: string }[],
   maxBytes: number,
 ): string {
-  if (statements.length === 0) return "";
   const idOnly = statements.map((s) => `[#${s.sid}]`).join("\n");
   const idOnlyBytes = utf8ByteLength(idOnly);
-  if (idOnlyBytes > maxBytes) {
-    throw new Error(
-      `formatStatementsUtf8: ${statements.length} statement IDs require ${idOnlyBytes} bytes which exceeds cap ${maxBytes}`,
-    );
-  }
   const headers = statements.map((s) => `[#${s.sid}] `);
-  const newlineBytes = statements.length > 1 ? utf8ByteLength("\n") * (statements.length - 1) : 0;
-  const headerBytes = headers.reduce((n, h) => n + utf8ByteLength(h), 0) + newlineBytes;
-  if (headerBytes > maxBytes) {
-    return idOnly;
+  // A cap that is not a size (NaN, a negative number) allows nothing.
+  const cap = maxBytes > 0 ? Math.min(Math.floor(maxBytes), Number.MAX_SAFE_INTEGER) : 0;
+  const plan = ledger.plan(statements.length, idOnlyBytes, utf8ByteLength(headers.join("\n")), cap);
+  switch (plan.$) {
+    case "Unfit":
+      throw new Error(
+        `formatStatementsUtf8: ${statements.length} statement IDs require ${idOnlyBytes} bytes which exceeds cap ${maxBytes}`,
+      );
+    case "Bare":
+      return idOnly;
+    case "Texts":
+      return statements.map((s, i) => headers[i]! + truncateUtf8(s.text, plan.each)).join("\n");
   }
-  const per = Math.floor((maxBytes - headerBytes) / statements.length);
-  return statements.map((s, i) => headers[i]! + (per > 0 ? truncateUtf8(s.text, per) : "")).join("\n");
+}
+
+function tokenUpperBound(partBytes: readonly number[]): number {
+  return ledger.tokens(listOf(partBytes), CHAT_TEMPLATE_OVERHEAD_TOKENS);
 }
 
 export function inputTokenUpperBound(systemPrompt: string, userPrompt: string): number {
-  return utf8ByteLength(systemPrompt) + utf8ByteLength(userPrompt) + CHAT_TEMPLATE_OVERHEAD_TOKENS;
+  return tokenUpperBound([utf8ByteLength(systemPrompt), utf8ByteLength(userPrompt)]);
 }
 
+/** A token count as the kernel takes it: whole, rounded up. Null for what is not a count at all. */
+function tokenCount(tokens: number): number | null {
+  if (!Number.isFinite(tokens) || tokens < 0) return null;
+  return Math.min(Math.ceil(tokens), Number.MAX_SAFE_INTEGER);
+}
+
+/**
+ * Neurons for one call, priced by the kernel in millionths. NaN when a count is
+ * missing and Infinity past what the kernel counts: every ledger refuses both.
+ */
 export function neuronsForCall(inputTokenUpper: number, maxOutputTokens: number): number {
-  return (inputTokenUpper / 1_000_000) * NEURONS_PER_M_INPUT + (maxOutputTokens / 1_000_000) * NEURONS_PER_M_OUTPUT;
+  const input = tokenCount(inputTokenUpper);
+  const output = tokenCount(maxOutputTokens);
+  if (input === null || output === null) return Number.NaN;
+  const price = ledger.cost({ $: "Tier", input: NEURONS_PER_M_INPUT, output: NEURONS_PER_M_OUTPUT, fee: 0 }, input, output);
+  return price.$ === "Priced" ? price.micro / MICROS_PER_NEURON : Number.POSITIVE_INFINITY;
 }
 
 export function neuronsForPrompts(
@@ -120,7 +142,7 @@ export function neuronsForPrompts(
 
 /** Worst-case hold for the final synthesis phase (max prompt bytes + max output tokens). */
 export function synthesisPhaseHoldNeurons(): number {
-  return neuronsForCall(SYNTHESIS_PROMPT_MAX_BYTES + CHAT_TEMPLATE_OVERHEAD_TOKENS, SYNTHESIS_MAX_OUTPUT_TOKENS);
+  return neuronsForCall(tokenUpperBound([SYNTHESIS_PROMPT_MAX_BYTES]), SYNTHESIS_MAX_OUTPUT_TOKENS);
 }
 
 export class NeuronLedger {
@@ -132,14 +154,21 @@ export class NeuronLedger {
   }
 
   remaining(): number {
-    return this.ceiling - this.reserved;
+    const ceiling = microsDown(this.ceiling);
+    const held = microsUp(this.reserved);
+    if (ceiling === null || held === null) return 0;
+    return ledger.left(ceiling, held) / MICROS_PER_NEURON;
   }
 
   /** Synchronous reservation. Concurrent batches must call this before every ai.run. */
   tryReserve(neurons: number): boolean {
-    if (!Number.isFinite(neurons) || neurons < 0) return false;
-    if (this.reserved + neurons > this.ceiling) return false;
-    this.reserved += neurons;
+    const ask = microsUp(neurons);
+    const ceiling = microsDown(this.ceiling);
+    const held = microsUp(this.reserved);
+    if (ask === null || ceiling === null || held === null) return false;
+    const grant = ledger.spend(held, ceiling, ask);
+    if (grant.$ === "Refused") return false;
+    this.reserved = grant.reserved / MICROS_PER_NEURON;
     return true;
   }
 }

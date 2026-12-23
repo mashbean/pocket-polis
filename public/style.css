@@ -1751,6 +1751,23 @@ details.faq p {
   color: var(--muted);
 }
 
+details.tied-more {
+  border-top: 1px solid var(--border);
+  padding: 0.7rem 0 0;
+}
+
+details.tied-more > summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+details.tied-more > p {
+  font-size: 0.88rem;
+  margin: 0.4rem 0 0.7rem;
+}
+
 details.plain-box {
   border: 1px dashed var(--border);
   border-radius: var(--radius);

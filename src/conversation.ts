@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { computeMath, MIN_GROUP_STATS_SIZE, privacySafeMathResult } from "./math/pipeline";
 import { csvEscape, formatCommentsCsv, formatTttcCsv } from "./export";
+import { SHORT_LIST } from "./math/repness";
 import {
   clampUtf16Clean,
   MAX_DESCRIPTION_LENGTH,
@@ -638,6 +639,16 @@ export class Conversation extends DurableObject<Env> {
           ...(cache.publicResult.consensus?.disagree ?? []),
         ].some((c) => c.minGroupProb === undefined),
     );
+    // 只有滿額的清單才可能切掉同分者；舊快取沒有記下來，補算一次。
+    const missingTies = Boolean(
+      cache &&
+        ((cache.publicResult.consensus?.tied === undefined &&
+          [cache.publicResult.consensus?.agree, cache.publicResult.consensus?.disagree]
+            .some((list) => (list?.length ?? 0) >= SHORT_LIST)) ||
+          cache.publicResult.groups.some(
+            (g) => g.representativeTied === undefined && (g.representative?.length ?? 0) >= SHORT_LIST,
+          )),
+    );
     const hasUnsafeDiverseStance = Boolean(
       cache?.publicResult.diverseTensions?.stances.length &&
         (() => {
@@ -661,6 +672,7 @@ export class Conversation extends DurableObject<Env> {
       approvedShrunk ||
       missingDiverseTensions ||
       missingConsensusMinGroupProb ||
+      missingTies ||
       hasUnsafeDiverseStance
     ) {
       fresh = this.recompute(id, now);

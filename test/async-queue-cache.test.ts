@@ -15,6 +15,7 @@ vi.mock("cloudflare:workers", () => ({
 import worker, { type SensemakingQueueMessage } from "../src/index";
 import { AI_ATTEMPT_WINDOW_MS, SYNTHESIS_AI_CLAIM_KEY } from "../src/ai-budget";
 import { Conversation, SYNTHESIS_PENDING_TIMEOUT_MS } from "../src/conversation";
+import { computeMath } from "../src/math/pipeline";
 import { NeuronCoordinator } from "../src/neuron-coordinator";
 import { DETERMINISTIC_MODEL, SENSEMAKING_MODEL, SYNTHESIS_PRIVACY_VERSION } from "../src/sensemaking";
 
@@ -879,6 +880,33 @@ describe("Async Queue & 24小時預算快取生命週期", () => {
 
     const second = await conv.getResults(null, now + 100);
     expect(second?.result.computedAt).toBe(firstComputedAt);
+  });
+
+  it("schemaVersion 5 且共識清單滿額但沒有同分欄位的舊快取立即補算一次，第二次不重算", async () => {
+    const sids = Array.from({ length: 9 }, (_, i) => i + 1);
+    const sqlStorage = new MockSqlStorage();
+    sqlStorage.statements = sids.map((sid) => ({ sid, text: `s${sid}`, status: "approved" }));
+    sqlStorage.votes = Array.from({ length: 6 }, (_, i) =>
+      sids.map((sid) => ({ pid: `p${i}`, sid, value: sid > 3 || i < 3 ? 1 : -1 })),
+    ).flat();
+    const ctx = { storage: { sql: sqlStorage, transactionSync: (fn: () => void) => fn() } } as any;
+    const conv = new Conversation(ctx, {} as any);
+    const now = 3000000;
+    const { publicResult } = computeMath({
+      conversationId: "conv5ties", votes: sqlStorage.votes, statementIds: sids, computedAt: now - 1000,
+    });
+    const { tied: _tied, ...consensus } = publicResult.consensus;
+    const prevCache = { schemaVersion: 5, revision: 1, publicResult: { ...publicResult, consensus } };
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "id", "conv5ties");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "revision", "1");
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathCache", JSON.stringify(prevCache));
+    sqlStorage.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", "mathComputedAt", String(now - 1000));
+
+    const first = await conv.getResults(null, now);
+    expect(first?.result.consensus.agree.map((c) => c.sid)).toEqual([4, 5, 6, 7, 8]);
+    expect(first?.result.consensus.tied?.agree.map((c) => c.sid)).toEqual([9]);
+    const second = await conv.getResults(null, now + 100);
+    expect(second?.result.computedAt).toBe(first?.result.computedAt);
   });
 
   it("schemaVersion 5 的 mathCache 若 diverseTensions 仍含未分群餘數不安全立場（residual 1..2），首次補算排除後持久化，第二次不重算", async () => {

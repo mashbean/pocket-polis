@@ -75,6 +75,18 @@ describe("computeEvidenceBuckets 確定性證據過濾（Jigsaw minCommonGroundP
     expect(buckets.eligibleTensionSids.has(5)).toBe(true);
   });
 
+  it("與第五則同分的共識陳述也進入候選池，不因編號較大而漏掉", () => {
+    const { mathResult, votes } = createMockMathResult();
+    const statementIds = Array.from({ length: 16 }, (_, i) => i + 1);
+    const pids = [...new Set(votes.map((v) => v.pid))];
+    const more = pids.flatMap((pid) => statementIds.slice(9).map((sid): VoteRow => ({ pid, sid, value: 1 })));
+    const { publicResult } = computeMath({
+      conversationId: "ties", statementIds, votes: [...votes, ...more], computedAt: 1000, previousK: mathResult.k,
+    });
+    const buckets = computeEvidenceBuckets(privacySafeMathResult(publicResult), statementIds);
+    expect([...buckets.eligibleConsensusSids].sort((a, b) => a - b)).toEqual(statementIds.slice(8));
+  });
+
   it("低於 MIN_GROUP_STATS_SIZE 的群體不提供逐陳述統計：不成為張力證據、不阻擋共識，且提示與驗證視為 seen = 0", () => {
     const { mathResult } = createMockMathResult();
     const statementIds = [1, 2, 3, 4, 5, 6, 7, 8, 9];
